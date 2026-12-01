@@ -15,6 +15,7 @@ enum Field {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Note {
+    pub oid: String,
     pub author: String,
     pub committer: String,
     pub timestamp: i64,
@@ -57,7 +58,10 @@ impl Notes {
         frames.push(bytes, |record| match field {
             Field::Author => {
                 if let Some(name) = record.strip_prefix(b"A") {
-                    note.author = String::from_utf8_lossy(name).into_owned();
+                    let header = String::from_utf8_lossy(name);
+                    let (oid, author) = header.split_once(' ').unwrap_or_default();
+                    note.oid = oid.into();
+                    note.author = author.into();
                     *field = Field::Committer;
                 }
             }
@@ -240,16 +244,17 @@ mod tests {
         };
         let mut rows = [None, None, None];
         assert!(!notes.batch(
-            b"\0AAlice\0Alice\0-2 2026-11-01 15:01:33 +0800\0\ndir/file\n",
+            b"\0Aabc Alice\0Alice\0-2 2026-11-01 15:01:33 +0800\0\ndir/file\n",
             &mut rows
         ));
         assert!(!notes.batch(b"\xff\0", &mut rows));
         assert!(notes.batch(
-            b"\0\0ADana\0Dana\0-3 2025-01-02 18:32:11 -0500\0\ndir/file\n\xff\0other\0",
+            b"\0\0Adef Dana\0Dana\0-3 2025-01-02 18:32:11 -0500\0\ndir/file\n\xff\0other\0",
             &mut rows
         ));
         assert_eq!(rows[0].as_ref().unwrap().date, "2026-11-01 15:01 +0800");
         assert_eq!(rows[0].as_ref().unwrap().timestamp, -2);
+        assert_eq!(rows[0].as_ref().unwrap().oid, "abc");
         assert_eq!(rows[1], rows[0]);
         assert_eq!(rows[2].as_ref().unwrap().author, "Dana");
     }

@@ -54,7 +54,11 @@ pub(super) struct View {
     quote_high: bool,
     tree_loader: Option<tree::Notes>,
     tree_author_width: usize,
+    tree_committer_width: usize,
+    tree_name_width: usize,
     tree_size_width: usize,
+    grep_width: usize,
+    grep_digits: usize,
     title: String,
     grouped: bool,
     revisions: Vec<OsString>,
@@ -87,7 +91,11 @@ impl View {
             quote_high: true,
             tree_loader: None,
             tree_author_width: 0,
+            tree_committer_width: 0,
+            tree_name_width: 0,
             tree_size_width: 0,
+            grep_width: 0,
+            grep_digits: 3,
             title,
             grouped: true,
             revisions: Vec::new(),
@@ -237,33 +245,89 @@ impl PaneState {
                 (fields.next(), fields.next(), fields.next())
             {
                 let view = self.paths.as_ref().unwrap();
-                let size_width = view.tree_size_width;
                 let note = view.tree_notes.get(i).and_then(Option::as_ref);
-                let (author, date) =
-                    note.map_or(("", ""), |note| (note.author.as_str(), note.date.as_str()));
-                let padding = view
-                    .tree_author_width
-                    .saturating_sub(unicode_width::UnicodeWidthStr::width(author));
-                return format!(
-                    "{mode} {author}{:padding$} {size:>size_width$} {date:22} {}",
-                    "",
-                    clean(name, self.tab_size)
-                );
+                let mut out = String::new();
+                for column in &self.columns {
+                    let (text, natural, right, marker) = match column.name.as_slice() {
+                        b"id" => (
+                            note.map_or("", |note| note.oid.as_str()),
+                            self.id_width,
+                            false,
+                            "",
+                        ),
+                        b"mode" => (mode, 10, false, ""),
+                        b"file-size" => (size, view.tree_size_width, true, ""),
+                        b"date" => (note.map_or("", |note| note.date.as_str()), 22, false, ""),
+                        b"author" | b"committer" => {
+                            let name = note.map_or("", |note| {
+                                if column.name == b"author" {
+                                    note.author.as_str()
+                                } else {
+                                    note.committer.as_str()
+                                }
+                            });
+                            cells::author(
+                                &clean(name, self.tab_size),
+                                column,
+                                if column.name == b"author" {
+                                    view.tree_author_width
+                                } else {
+                                    view.tree_committer_width
+                                },
+                                &mut out,
+                                &self.truncation,
+                            );
+                            continue;
+                        }
+                        b"line-number" => {
+                            self.path_line_number(
+                                &mut out,
+                                i + 1,
+                                column.resolve(self.rows.len().to_string().len()),
+                            );
+                            continue;
+                        }
+                        b"file-name" => {
+                            (name, view.tree_name_width, false, self.truncation.as_str())
+                        }
+                        _ => continue,
+                    };
+                    if column.name != b"file-size" || column.resolve(natural) > 0 {
+                        cells::field(
+                            &mut out,
+                            &clean(text, self.tab_size),
+                            column.resolve(natural),
+                            right,
+                            marker,
+                        );
+                    }
+                }
+                return out.trim_end().to_owned();
             }
         }
-        if self.format == Format::Grep {
-            if let Some((file, text)) = row.split_once('\0') {
-                let entry = self.paths.as_ref().unwrap().entries[i].as_ref().unwrap();
-                let number = entry.line + 1;
-                if self.paths.as_ref().unwrap().grouped {
-                    return format!("{number:>3}| {}", clean(text, self.tab_size));
+        if self.format == Format::Grep
+            && let Some((file, text)) = row.split_once('\0')
+        {
+            let view = self.paths.as_ref().unwrap();
+            let number = view.entries[i].as_ref().unwrap().line + 1;
+            let mut out = String::new();
+            for column in &self.columns {
+                match column.name.as_slice() {
+                    b"file-name" if !view.grouped => cells::field(
+                        &mut out,
+                        &clean(file, self.tab_size),
+                        column.resolve(view.grep_width),
+                        false,
+                        &self.truncation,
+                    ),
+                    b"line-number" => {
+                        self.path_line_number(&mut out, number, column.resolve(view.grep_digits))
+                    }
+                    b"text" => out.push_str(&clean(text, self.tab_size)),
+                    _ => {}
                 }
-                return format!(
-                    "{} {number:>3}| {}",
-                    clean(file, self.tab_size),
-                    clean(text, self.tab_size)
-                );
             }
+            return out;
         }
         if self.format == Format::Blame {
             let mut fields = row.splitn(4, '\0');
@@ -311,6 +375,17 @@ impl PaneState {
         clean(row, self.tab_size)
     }
 
+    pub(super) fn path_line_number(&self, out: &mut String, number: usize, width: usize) {
+        use std::fmt::Write as _;
+        let width = width.clamp(3, 9);
+        let text = if number == 1 || number % self.number_interval.unwrap_or(5) == 0 {
+            number.to_string()
+        } else {
+            String::new()
+        };
+        let _ = write!(out, "{text:>width$}{} ", self.path_separator);
+    }
+
     pub(super) fn tree_title_positions(&self) -> Option<(usize, usize)> {
         let view = self.paths.as_ref()?;
         let header_rows = 1 + usize::from(!view.path.is_empty());
@@ -335,6 +410,13 @@ impl PaneState {
             .map(|note| cells::width(&note.author))
             .max()
             .unwrap_or(0);
+        view.tree_committer_width = view
+            .tree_notes
+            .iter()
+            .flatten()
+            .map(|note| cells::width(&note.committer))
+            .max()
+            .unwrap_or(0);
         if complete {
             view.tree_loader = None;
             self.command = None;
@@ -347,7 +429,9 @@ impl PaneState {
             view.tree_loader = None;
             view.tree_notes.clear();
             view.tree_author_width = 0;
+            view.tree_committer_width = 0;
             view.tree_size_width = 0;
+            view.tree_name_width = 0;
         }
     }
 
@@ -367,9 +451,9 @@ impl PaneState {
             view.quote_high,
         ));
         let format = if config.enabled(b"tree-view-date-use-author", false) {
-            "--format=%x00A%aN%x00%cN%x00%at %ai"
+            "--format=%x00A%H %aN%x00%cN%x00%at %ai"
         } else {
-            "--format=%x00A%aN%x00%cN%x00%ct %ci"
+            "--format=%x00A%H %aN%x00%cN%x00%ct %ci"
         };
         let paths = if view.path.is_empty() {
             None
@@ -416,6 +500,9 @@ impl PaneState {
 
     fn read_grep(&mut self, mut bytes: &[u8]) {
         let mut previous = None;
+        let view = self.paths.as_mut().unwrap();
+        view.grep_width = 0;
+        view.grep_digits = 3;
         while !bytes.is_empty() {
             if let Some(rest) = bytes.strip_prefix(b"--\n") {
                 add(self, "--".into(), None);
@@ -446,7 +533,12 @@ impl PaneState {
                 kind: Kind::File,
             };
             let name_text = String::from_utf8_lossy(name);
-            if previous != Some(name) && self.paths.as_ref().unwrap().grouped {
+            let view = self.paths.as_mut().unwrap();
+            view.grep_width = view
+                .grep_width
+                .max(cells::width(&clean(&name_text, self.tab_size)));
+            view.grep_digits = view.grep_digits.max((line + 1).to_string().len());
+            if previous != Some(name) && view.grouped {
                 add(
                     self,
                     name_text.to_string(),
@@ -519,6 +611,7 @@ impl PaneState {
             view.tree_size_width = view.tree_size_width.max(size.len());
             let prefix = directory.as_bytes().len() + usize::from(!directory.is_empty());
             let (name, _) = tree::display_name(&path, prefix, view.quote_high);
+            view.tree_name_width = view.tree_name_width.max(cells::width(&name));
             let text = format!("{permissions}\0{size}\0{name}");
             entries.push((
                 record,
@@ -818,11 +911,10 @@ impl Browser {
             _ => 'x',
         };
         if pane.format == Format::Grep {
-            view.grouped = self
-                .config
-                .values(b"grep-view")
-                .iter()
-                .any(|value| value == b"file-name:no");
+            view.grouped = matches!(
+                self.config.column(b"grep-view", b"file-name", b"display"),
+                Some(b"no" | b"off" | b"false" | b"0")
+            );
             // Git writes named trees as ref:path. Resolve only candidate arguments that name a tree.
             for arg in args.iter().take_while(|arg| *arg != "--") {
                 if arg.as_bytes().starts_with(b"-") {

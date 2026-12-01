@@ -48,3 +48,15 @@ TERM=xterm-256color TIGRC_SYSTEM= TIGRC_USER= TIG_PTY_TIMEOUT_MS=8000 \
 ```
 
 Git 无法用 `rev-parse` 无歧义地识别隐式路径时，历史保持原参数。可用 `--` 明确路径边界。本轮未复跑完整 K02 和 P04 配对性能门。
+
+## R01 与 K01 集成复验
+
+本地合并的两个父提交依次为 `7b9702e9f019d70bc59592eaf6b884d626c50572` 和 `513cd4f7c58a30dff00b5fe4f32b9164697ea1c5`。变更行使用 R01 的九字段记录和列格式化，记录图列的字节位置以延续 HEAD 左侧连线。变更行的列宽随行插入或移除，独立于真实提交累计的列宽。自动合入的引用装饰、配置刷新和屏幕导出接点已复核。
+
+Rust 1.97.0 的 macOS arm64 锁定离线 release 构建与测试通过，生产测试 30/30，P01 测试 9/9。两侧通过上文七项主历史脚本的 33/33 条原断言，并通过 `main/{date,pretty-raw,stdin}` 和 `log/{pretty-format,diff-stat}` 的 16/16 条。复跑以 `K02_TEST_SHELL=1` 和 `TEST_SHELL="$run/k02"` 调用合并后的 Rust 驱动，保留原脚本退出码和断言。Rust 的 K01 `tigrc/tab-size`、`refs/default` 和 `blob/wrap-lines` 再通过 11 条，Rust 图工具通过 23 条，原框架跳过 ASan 专属脚本。
+
+`stage/default` 单独计数为 C 14/14 和 Rust 12/14。Rust 的既有差异仍是补丁跳转后视口位置和整区段暂存后 status 的文件选择。
+
+C02 取消 PTY 确认 Git 详情进程及其后代回收和 termios 恢复。R05 三组 PTY 前后快照字节一致，W01 隔离写入通过。定时刷新 PTY 仍在空闲两轮输出 0 字节。十万提交在已收到 260 行时显示首屏，随后显示完整计数并尾跳到最旧提交。此轮为功能 smoke。
+
+证据位于 `/private/tmp/tig-main-integration.feTSNgGp`。arm64 `tig` SHA-256 为 `cab60c65172f0e0f8dc84e4b7271c9a065d68e27e3af55bcab53bfce6a87a17c`，`test-graph` 为 `50c99993a64e902fcbb3d56b90ca8f599062818c6d5b29f44475078c782f3239`。

@@ -1069,6 +1069,38 @@ fn terminal_processes_gone(trace: &Path, scenario: &str, limit: Duration) -> io:
     }
 }
 
+fn c02_git_command(args: &[OsString]) -> io::Result<Option<&'static str>> {
+    let mut rest = args;
+    let mut no_pager = false;
+    loop {
+        match rest {
+            [flag, tail @ ..] if flag == "--no-pager" => {
+                no_pager = true;
+                rest = tail;
+            }
+            [flag, value, tail @ ..] if flag == "-c" && value == "core.fsmonitor=false" => {
+                rest = tail;
+            }
+            _ => break,
+        }
+    }
+    match rest {
+        [command, ..] if no_pager && command == "log" => Ok(Some("log")),
+        [command, ..] if no_pager && command == "show" => Ok(Some("show")),
+        [command, head, deref]
+            if no_pager
+                && command == "show-ref"
+                && head == "--head"
+                && deref == "--dereference" =>
+        {
+            Ok(None)
+        }
+        _ => Err(io::Error::other(format!(
+            "unexpected C02 Git argv: {args:?}"
+        ))),
+    }
+}
+
 fn c02_git_shim(argv0: &OsStr, args: &[OsString]) -> io::Result<()> {
     let shim = std::env::var_os("TIG_C02_SHIM")
         .map(PathBuf::from)
@@ -1079,13 +1111,6 @@ fn c02_git_shim(argv0: &OsStr, args: &[OsString]) -> io::Result<()> {
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("missing C02 Git path"))?;
     let block = std::env::var("TIG_C02_BLOCK_SHOW").unwrap_or_default();
-    let command = match args {
-        [prefix, command, ..] if prefix == "--no-pager" && command == "log" => "log",
-        [prefix, command, ..] if prefix == "--no-pager" && command == "show" => "show",
-        _ => return Err(io::Error::other("unexpected C02 Git command")),
-    };
-    let pid = std::process::id();
-    let pgid = unsafe { libc::getpgrp() };
     if !shim.is_absolute()
         || shim.file_name() != Some(OsStr::new("git"))
         || (argv0 != "git" && argv0 != shim.as_os_str())
@@ -1094,14 +1119,22 @@ fn c02_git_shim(argv0: &OsStr, args: &[OsString]) -> io::Result<()> {
         || !real_git.is_absolute()
         || real_git.canonicalize()? == exe
         || !matches!(block.as_str(), "0" | "1")
-        || pgid as u32 != pid
     {
         return Err(io::Error::other("invalid C02 shim context"));
     }
-    let mut trace = OpenOptions::new().append(true).open(trace)?;
-    trace.write_all(format!("{pid} {pgid} {command}\n").as_bytes())?;
     let mut git = Command::new(real_git);
     git.args(args);
+    let Some(command) = c02_git_command(args)? else {
+        // The synchronous refs snapshot inherits the host group and runs in a read-only sandbox.
+        return Err(git.exec());
+    };
+    let pid = std::process::id();
+    let pgid = unsafe { libc::getpgrp() };
+    if pgid as u32 != pid {
+        return Err(io::Error::other("unexpected C02 Git process group"));
+    }
+    let mut trace = OpenOptions::new().append(true).open(trace)?;
+    trace.write_all(format!("{pid} {pgid} {command}\n").as_bytes())?;
     if command != "show" || block == "0" {
         return Err(git.exec());
     }
@@ -1231,6 +1264,32 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c02_classifies_git_prefixes_and_rejects_other_probes() {
+        let classify =
+            |args: &[&str]| c02_git_command(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        assert_eq!(classify(&["--no-pager", "log"]).unwrap(), Some("log"));
+        assert_eq!(
+            classify(&["-c", "core.fsmonitor=false", "--no-pager", "show"]).unwrap(),
+            Some("show")
+        );
+        assert_eq!(
+            classify(&[
+                "--no-pager",
+                "-c",
+                "core.fsmonitor=false",
+                "show-ref",
+                "--head",
+                "--dereference",
+            ])
+            .unwrap(),
+            None
+        );
+        assert!(classify(&["--no-pager", "show-ref", "--delete"]).is_err());
+        assert!(classify(&["--no-pager", "-c", "core.fsmonitor=hook", "log"]).is_err());
+        assert!(classify(&["--no-pager", "-c", "show"]).is_err());
+    }
 
     #[test]
     fn live_history_pid_blocks_idle_even_with_an_exit_record() -> io::Result<()> {

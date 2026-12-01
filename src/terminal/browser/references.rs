@@ -262,16 +262,32 @@ pub(in crate::terminal) fn history_decorations(
         if !item.visible || (item.rank == 8 && !replaced.insert(item.oid.clone())) {
             continue;
         }
-        let (left, right) = match item.rank {
-            2 | 3 => ('{', '}'),
-            5 | 6 => ('<', '>'),
-            8 => ('~', '~'),
-            _ => ('[', ']'),
+        let (kind, fallback): (&[u8], (&str, &str)) = match item.rank {
+            2 | 3 => (b"remote", ("{", "}")),
+            5 | 6 => (b"tag", ("<", ">")),
+            8 => (b"replace", ("~", "~")),
+            _ => (b"branch", ("[", "]")),
         };
+        let (left, right) = config
+            .values(b"reference-format")
+            .iter()
+            .rev()
+            .find_map(|word| {
+                let index = word.windows(kind.len()).position(|part| part == kind)?;
+                let (left, right) = (&word[..index], &word[index + kind.len()..]);
+                Some((
+                    std::str::from_utf8(left).ok()?,
+                    std::str::from_utf8(right).ok()?,
+                ))
+            })
+            .unwrap_or(fallback);
+        if left == "hide:" && right.is_empty() {
+            continue;
+        }
         let text = decorations.entry(item.oid).or_default();
-        text.push(left);
+        text.push_str(left);
         text.push_str(&item.name.to_string_lossy());
-        text.push(right);
+        text.push_str(right);
         text.push(' ');
     }
     Ok(decorations)
@@ -361,6 +377,8 @@ pub(super) struct References {
     args: Vec<OsString>,
     title: String,
     entries: Vec<Entry>,
+    name_width: usize,
+    author_width: usize,
 }
 
 impl References {
@@ -468,11 +486,24 @@ impl References {
                     .collect(),
             )
         };
+        let name_width = entries
+            .iter()
+            .map(|entry| cells::width(&entry.name))
+            .max()
+            .unwrap_or(0)
+            .max(cells::width(&title));
+        let author_width = entries
+            .iter()
+            .map(|entry| cells::width(&entry.author))
+            .max()
+            .unwrap_or(0);
         Ok(Self {
             kind,
             args,
             title,
             entries,
+            name_width,
+            author_width,
         })
     }
 
@@ -555,6 +586,59 @@ impl References {
 }
 
 impl PaneState {
+    pub(super) fn display_ref_row(&self, row: usize) -> String {
+        let view = self.references.as_ref().unwrap();
+        let entry = view.selected(row);
+        let mut out = String::new();
+        for column in &self.columns {
+            let (text, natural) = match column.name.as_slice() {
+                b"id" => (entry.map_or("", |entry| entry.oid.as_ref()), self.id_width),
+                b"date" => (entry.map_or("", |entry| entry.date.as_str()), 22),
+                b"author" => {
+                    let author = entry.map_or("", |entry| entry.author.as_str());
+                    cells::author(
+                        &clean(author, self.tab_size),
+                        column,
+                        view.author_width,
+                        &mut out,
+                        &self.truncation,
+                    );
+                    continue;
+                }
+                b"ref" => (
+                    entry.map_or(view.title.as_str(), |entry| entry.name.as_str()),
+                    view.name_width,
+                ),
+                b"line-number" => {
+                    self.path_line_number(
+                        &mut out,
+                        row + 1,
+                        column.resolve(self.rows.len().to_string().len()),
+                    );
+                    continue;
+                }
+                b"commit-title" => {
+                    if let Some(entry) = entry {
+                        out.push_str(&clean(&entry.subject, self.tab_size));
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            cells::field(
+                &mut out,
+                &clean(text, self.tab_size),
+                column.resolve(natural),
+                false,
+                "",
+            );
+            if entry.is_none() && column.name == b"ref" {
+                break;
+            }
+        }
+        out.trim_end().to_owned()
+    }
+
     pub(super) fn configure_reference_history(
         &mut self,
         context: &Context,
@@ -564,7 +648,8 @@ impl PaneState {
             return Ok(());
         };
         let options = HistoryOptions::from_config(config);
-        let (mut parser, args) = History::command(options, &[revision.clone(), "--".into()], false);
+        let (mut parser, args) =
+            History::command(options.clone(), &[revision.clone(), "--".into()], false);
         if options.refs {
             parser.decorations = history_decorations(context, config)?;
         }

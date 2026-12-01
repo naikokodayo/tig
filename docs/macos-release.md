@@ -15,7 +15,7 @@ git archive --format=tar d0e095978f15f90f273cb3dc7c496d65d290afe6 > upstream-tig
 
 本机用 Apple Git 2.50.1 生成的 tar 的 SHA-256 为 `640a70234cfece7443e1d538c439fd3da544b9ea736c157867c8aef90c3e194f`。
 
-[K02 调度器和历史证据](k02-replay.md) 记录 158 个原测试脚本、原断言、跳过语义及结果文件。调度器为 C 和候选各解包一份固定归档，串行运行原 `make -k test`，使用独立 HOME 和 Git 夹具。当前工作树的 `make install` 和 `make test` 仍是 C 开发入口。Rust 配对需要显式传入安装的 `tig` 和 Rust `test-graph`。
+[K02 调度器和历史证据](k02-replay.md) 记录 158 个原测试脚本、原断言、跳过语义及结果文件。调度器为 C 和候选各解包一份固定归档，串行运行原 `make -k test`，使用独立 HOME 和 Git 夹具。发布树从 Cargo 构建和安装。C 的 `make install` 和 `make test` 由固定归档提供。Rust 配对需要显式传入安装的 `tig` 和 Rust `test-graph`。
 
 ```sh
 tig_probe="$(mktemp -d /tmp/tig-release.XXXXXX)"
@@ -77,9 +77,23 @@ test ! -e "$tig_probe/install/bin/tig"
 
 本机运行目录为 `/tmp/tig-release-entry.Hmrhtw/paired`。保留了 `upstream.tar`、`inventory.txt`、`c.log`、`candidate.log`、两侧夹具和 `results.tsv`。逐脚本 TSV 的 SHA-256 为 `4388a344ef61712db569fb8e65c9ba1bf8f32cb97dce4c58d6c8554300a21989`。这些结果来自本机等价命令。GitHub Actions 尚未运行。
 
-## 最终切换清单
+## 发布树边界
 
-- 将根目录 README、INSTALL 和 arm64 Cargo 工作流作为新主线入口。
-- 在独立切换提交中剪裁原 C 活动构建、安装、打包和发布入口。检查根 `Makefile`、Autoconf 文件、`tools/{install,uninstall,release,travis}.sh`、Snap、AppVeyor、RPM 和 Cygport 模板。确认活跃的发布链接与手册已指向当前产物。
-- 切换前保留仍服务工作树测试的 C 文件。切换时保留上游固定提交访问方式、K02 及可核验的证据链接，并保留两份许可文本和归属。
-- 对最终集成提交单独验收功能、干净构建、正式性能和目标系统。以实机验证支持范围。Apple SDK 的 `LC_BUILD_VERSION.minos` 只记录链接器部署标记。
+- 根 Makefile、Autoconf、旧安装/发布脚本、AppVeyor、Snap、RPM 和 Cygport 入口由固定历史提供。原 `test/` 树也从归档提供。镜像浅克隆时，CI 按完整 SHA 获取并检查 `FETCH_HEAD`，再由 K02 归档相同提交。
+- Rust 使用 `include_str!` 读取 `src/{tig,options}.c` 和 `include/tig/{options,request,tig}.h` 中的配置和动作表。这五个原文件是 Cargo 的编译期数据，保留原版权与许可。移除这些数据需要先迁移 Rust 配置解析和帮助页的表来源。
+- 保留 [手册](../doc/manual.adoc)、[命令参考](../doc/tig.1.adoc)、[配置参考](../doc/tigrc.5.adoc) 和[内置默认配置](../tigrc)。Cargo 安装二进制，手册源和站点索引留在源码包。需格式化的上游手册可在冻结归档内使用原 `make doc-man`（AsciiDoc 与 xmlto）。后续自动安装当前手册时应接入独立的文档构建与安装步骤。
+- 保留 [Bash 补全](../contrib/tig-completion.bash)、[Zsh 补全](../contrib/tig-completion.zsh)、[tig-pick](../contrib/tig-pick) 和 [contrib 配置示例](../contrib/)。补全接入对应 shell，配置通过 `TIGRC_USER` 或 `source` 加载。`tig-pick` 通过 PATH 上的 Tig 绑定 Enter，原脚本从交换过的 stderr 捕获提交 ID。此候选把 ID 显示于控制终端，脚本 stdout 为空并退出 1。后续需要给包装器接入可捕获的选择结果，保留终端恢复和 stdout 的纯提交 ID 契约。可选的 `diff-highlight` 来自 Git 附带的脚本或用户指定程序；它由 Rust 预览入口调用。Cargo 不自动安装这些可选文件。
+- 最终集成功能、完整 K02、正式性能及目标系统的发布门仍按迁移计划验收。Apple SDK 的 `LC_BUILD_VERSION.minos` 只记录链接器部署标记。
+
+
+## 剪裁后的干净克隆验证
+
+在 Apple M1 Pro、macOS 26.6（25G5057c）以 `git clone --no-local --single-branch --no-tags` 克隆剪裁提交 `7c89c1610a8d066bee28bb6f8fc1be230e87c05d`。使用 rustup 解析出的 Cargo/rustc 1.97.0、已有的 registry 缓存和全新的 `CARGO_TARGET_DIR`，运行 `cargo build --locked --offline --release` 与 `cargo install --locked --offline --path . --bin tig --root <独立目录>`。构建得到 arm64 的 `tig` 和 `test-graph`，安装只添加 `tig`。会话中验证了历史 Enter、`show HEAD`、管道 pager 和 status，四项退出 0 并恢复备用屏幕。按同一根目录卸载后，二进制消失，Cargo 安装记录为空。主构建有两条既有 dead-code 警告。
+
+`cargo package --locked --offline --list` 和 `cargo package --locked --offline --no-verify` 生成 130 文件的本地 crate。独立解包后的 `Cargo.lock` 与克隆相同，并以 `cargo build --locked --offline --release --manifest-path <解包目录>/Cargo.toml` 编译通过。包包含许可证、手册、补全、`tig-pick`、配置和五份编译期数据。包元数据仍缺描述、文档、主页和仓库字段，Cargo 给出提示。
+
+固定 SHA 是克隆的祖先，其 `test` 树为 `ad43550d792f22dc2ecd3d5725b01ebb2b024fae`。固定 tar 中的 158 个 `*-test` 路径与 `git ls-tree` 的清单逐项一致。另在深度为 1 的独立克隆照 CI 获取精确 SHA，核对 `FETCH_HEAD` 后生成了字节相同的 tar。C 钩子使用系统 clang、make、script、Git 和 Homebrew 的 ncurses、readline、pcre2。Rust 侧从归档用 `SYSTEM_TIG=1 -o test/tools/test-graph` 安排两个 Rust 二进制。
+
+两侧各用 K02 的 `TEST_SHELL` 钩子运行原 `test/script/default-test` 和 `test/graph/00-simple-test`，分别通过 5 条和 1 条断言。负控令 `/usr/bin/true` 充当 `tig`，第一项出现 1 条原断言失败，原 make 和脚本仍退出 0。K02 单测确认不完整的断言结果无法匹配 C。此次只运行选定钩子与负控，完整 K02、正式性能和 GitHub Actions 仍待验收。
+
+证据位于 `/tmp/tig-release-trim.gispme`，其中 `build.log`、`install.log`、`binary.txt`、`uninstall.log`、`package-list.txt`、`package-build.log`、`shallow-fetch.log`、`archive-inventory.txt`、三份 `*-hook.log` 及 PTY 日志可复核。

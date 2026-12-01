@@ -23,9 +23,9 @@ rustc --edition 2021 tools/compat/k02.rs -o /tmp/tig-k02
 
 ## 候选接入条件
 
-- `TIG_SCRIPT` 指向独立的按行操作文件。同一测试的 stdin 可另传 pager 数据、raw log 或修订集合。原框架在脚本尾部追加 `:quit`，将 `:save-display`、`:save-view` 和 `:save-options` 目标改写为测试 HOME 下的绝对路径。候选需按原按键和命令语义执行，包括 `<Enter>` 等键名及 `<LT>` 字面量。手册也定义了空 `TIG_SCRIPT` 从 stdin 读脚本的约定。 [原手册](../doc/tig.1.adoc) · [原框架](../test/tools/libtest.sh)
-- `TIG_NO_DISPLAY` 以空值导出，候选需按变量存在启用，仍保留屏幕状态和终端输入语义。框架默认 `TERM=dumb`、`LINES=30`、`COLUMNS=80`、`en_US.UTF-8` 和 UTC，部分脚本覆盖设置。屏幕导出按原布局生成纯文本，覆盖分栏内容和标题。视图导出需带选中行位置及行数据，选项导出应反映生效配置与绑定。 [导出实现](../src/display.c) · [命令契约](../doc/manual.adoc)
-- 框架设置空 `TIGRC_SYSTEM`，按各用例写入 `.tigrc`，并用 `tig --version` 的 `readline` 能力声明决定部分跳过。部分断言检查 `TIG_TRACE` 中的 Git 命令，部分使用 `TIG_LS_REMOTE` 和夹具里的自定义命令、编辑器及变量断言。退出码与 stderr 是既有行为的一部分。 [测试接口](../test/API.adoc)
+- `TIG_SCRIPT` 指向独立的按行操作文件。同一测试的 stdin 可另传 pager 数据、raw log 或修订集合。原框架在脚本尾部追加 `:quit`，将 `:save-display`、`:save-view` 和 `:save-options` 目标改写为测试 HOME 下的绝对路径。候选需按原按键和命令语义执行，包括 `<Enter>` 等键名及 `<LT>` 字面量。手册也定义了空 `TIG_SCRIPT` 从 stdin 读脚本的约定。 [原手册](../doc/tig.1.adoc) · [原框架](https://github.com/jonas/tig/blob/d0e095978f15f90f273cb3dc7c496d65d290afe6/test/tools/libtest.sh)
+- `TIG_NO_DISPLAY` 以空值导出，候选需按变量存在启用，仍保留屏幕状态和终端输入语义。框架默认 `TERM=dumb`、`LINES=30`、`COLUMNS=80`、`en_US.UTF-8` 和 UTC，部分脚本覆盖设置。屏幕导出按原布局生成纯文本，覆盖分栏内容和标题。视图导出需带选中行位置及行数据，选项导出应反映生效配置与绑定。 [导出实现](https://github.com/jonas/tig/blob/d0e095978f15f90f273cb3dc7c496d65d290afe6/src/display.c) · [命令契约](../doc/manual.adoc)
+- 框架设置空 `TIGRC_SYSTEM`，按各用例写入 `.tigrc`，并用 `tig --version` 的 `readline` 能力声明决定部分跳过。部分断言检查 `TIG_TRACE` 中的 Git 命令，部分使用 `TIG_LS_REMOTE` 和夹具里的自定义命令、编辑器及变量断言。退出码与 stderr 是既有行为的一部分。 [测试接口](https://github.com/jonas/tig/blob/d0e095978f15f90f273cb3dc7c496d65d290afe6/test/API.adoc)
 - 母线的 P02/P04 NSH 原型提供有限的历史、详情和管道动作。候选须接上脚本解释、无显示模式、三种导出、配置/命令/启动参数及各视图和写操作，还需提供专用图测试入口。发布门还要求实跑正式 Rust 候选与额外 PTY 用例。 [原型入口](../tools/p02/src/main.rs) · [K02 验收门](tasks.md)
 
 ## Apple Silicon 实测
