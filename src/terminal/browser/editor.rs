@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::git::trace::TraceCommand as _;
 use std::{
     ffi::OsStr,
     io::Write,
@@ -57,7 +58,7 @@ impl Browser {
             let output = self
                 .context
                 .command(["rev-parse", "--verify", "HEAD"], false)
-                .output()?;
+                .traced_output()?;
             output.status.success().then_some(output.stdout)
         } else {
             None
@@ -82,7 +83,7 @@ impl Browser {
                     [root.as_ref().unwrap().join(path)],
                 )
                 .env("GIT_OPTIONAL_LOCKS", "0")
-                .output()?;
+                .traced_output()?;
             !output.status.success() || !output.stdout.is_empty()
         };
         let historical = history
@@ -93,7 +94,7 @@ impl Browser {
                 let output = self
                     .context
                     .command(["config", "--get", "core.editor"], false)
-                    .output()
+                    .traced_output()
                     .ok()?;
                 let value = output.stdout.strip_suffix(b"\n")?;
                 (output.status.success() && !value.is_empty())
@@ -111,7 +112,7 @@ impl Browser {
             let output = self
                 .context
                 .read_only_command(blob::args(revision, Some(path.as_os_str())))
-                .output()?;
+                .traced_output()?;
             if !output.status.success() {
                 return Err(io::Error::other(crate::git::OutputStatus {
                     status: output.status,

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+use super::trace::{self, TraceCommand as _};
 use std::{
     fmt,
     io::{self, Read},
@@ -77,7 +78,7 @@ impl ReadProcess {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Self> {
         let producer = if let Some(mut command) = command {
-            let mut producer = ReadChild(Some(spawn_child(&mut command, false)?));
+            let mut producer = spawn_child(&mut command, false)?;
             let input = producer.0.as_mut().unwrap().stdout.take().unwrap();
             filter.stdin(Stdio::from(input));
             Some(producer)
@@ -97,7 +98,7 @@ impl ReadProcess {
     ) -> io::Result<Self> {
         let (cancel, stop) = UnixStream::pair()?;
         cancel.set_nonblocking(true)?;
-        let child = ReadChild(Some(spawn_child(command, isolate)?));
+        let child = spawn_child(command, isolate)?;
         let worker = thread::Builder::new()
             .name("tig-git-read".into())
             .spawn(move || {
@@ -160,7 +161,7 @@ fn cancelled(mut stream: &UnixStream) -> bool {
     }
 }
 
-fn spawn_child(command: &mut Command, isolate: bool) -> io::Result<Child> {
+fn spawn_child(command: &mut Command, isolate: bool) -> io::Result<ReadChild> {
     if isolate {
         // SAFETY: setsid is async-signal-safe and detaches the filter from Tig's terminal.
         unsafe {
@@ -175,13 +176,15 @@ fn spawn_child(command: &mut Command, isolate: bool) -> io::Result<Child> {
     } else {
         command.process_group(0);
     }
-    command
+    let trace_stderr = trace::stderr_tracing(command);
+    let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .traced_spawn()?;
+    Ok(ReadChild(Some(child), trace_stderr))
 }
 
-struct ReadChild(Option<Child>);
+struct ReadChild(Option<Child>, bool);
 
 impl Drop for ReadChild {
     fn drop(&mut self) {
@@ -264,13 +267,23 @@ fn read_child(
         if descriptors[3].revents != 0 {
             match read(producer_stderr.as_mut().unwrap(), &mut bytes)? {
                 0 => producer_stderr = None,
-                count => errors.extend_from_slice(&bytes[..count]),
+                count => {
+                    if producer.as_ref().is_some_and(|child| child.1) {
+                        trace::stderr(&bytes[..count]);
+                    }
+                    errors.extend_from_slice(&bytes[..count]);
+                }
             }
         }
         if descriptors[2].revents != 0 {
             match read(stderr.as_mut().unwrap(), &mut bytes)? {
                 0 => stderr = None,
-                count => errors.extend_from_slice(&bytes[..count]),
+                count => {
+                    if child.1 {
+                        trace::stderr(&bytes[..count]);
+                    }
+                    errors.extend_from_slice(&bytes[..count]);
+                }
             }
         }
     }

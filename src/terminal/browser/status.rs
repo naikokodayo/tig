@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Status section and branch labels follow Tig by Jonas Fonseca and contributors.
 use super::*;
+use crate::git::trace::TraceCommand as _;
 use crate::git::Repo;
 use std::{
     ffi::OsStr,
@@ -189,7 +190,7 @@ impl Status {
         if headers.head == "(detached)" {
             let tag = Context::new(self.repo.work_tree.clone().unwrap())
                 .read_only_command(["describe", "--exact-match", "--tags", "HEAD"])
-                .output()
+                .traced_output()
                 .ok()
                 .filter(|out| out.status.success());
             return format!(
@@ -453,14 +454,12 @@ impl Browser {
         {
             return &pane.history_paths;
         }
-        self.launch_args.iter().position(|arg| arg == "--").map_or(
-            if self.status_cli {
-                &self.launch_args
-            } else {
-                &[]
-            },
-            |at| &self.launch_args[at + 1..],
-        )
+        self.status_cli_paths.as_deref().unwrap_or_else(|| {
+            self.launch_args
+                .iter()
+                .position(|arg| arg == "--")
+                .map_or(&[], |at| &self.launch_args[at + 1..])
+        })
     }
 
     pub(super) fn status_command(&self, show_untracked: bool) -> Command {
@@ -495,6 +494,22 @@ impl Browser {
             .discover()?
             .filter(|repo| repo.work_tree.is_some())
             .ok_or_else(|| io::Error::other("The status view requires a working tree"))?;
+        if self.status_cli
+            && self.status_cli_paths.is_none()
+            && self.config.enabled(b"file-filter", true)
+        {
+            let args = &self.launch_args;
+            let start = if let Some(separator) = args.iter().position(|arg| arg == "--") {
+                separator + 1
+            } else if args.is_empty() {
+                0
+            } else {
+                self.context
+                    .implicit_path_start(args)?
+                    .unwrap_or(args.len())
+            };
+            self.status_cli_paths = Some(args[start..].to_vec());
+        }
         let show_untracked =
             pane.status_untracked_only || self.config.enabled(b"status-show-untracked-files", true);
         let command = self.status_command(show_untracked);
@@ -614,7 +629,7 @@ impl Browser {
         let output = self
             .context
             .read_only_command(["ls-files", "--unmerged", "-z"])
-            .output()?;
+            .traced_output()?;
         if !output.status.success() || output.stdout.is_empty() {
             return Ok(false);
         }

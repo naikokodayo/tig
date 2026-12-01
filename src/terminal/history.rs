@@ -468,32 +468,6 @@ pub(super) fn log_command(options: HistoryOptions, args: &[OsString], width: u16
     command
 }
 
-pub(super) fn implicit_path_start(
-    context: &crate::git::Context,
-    input: &[OsString],
-) -> Option<usize> {
-    let output = context
-        .read_only_command(["rev-parse", "--no-revs", "--no-flags"])
-        .args(input)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    path_suffix(input, &output.stdout)
-}
-
-fn path_suffix(input: &[OsString], mut output: &[u8]) -> Option<usize> {
-    // Match Git output to the original operands, including embedded newlines.
-    for (i, arg) in input.iter().enumerate().rev() {
-        output = output.strip_suffix(b"\n")?.strip_suffix(arg.as_bytes())?;
-        if output.is_empty() {
-            return Some(i);
-        }
-    }
-    None
-}
-
 fn start<'a>(
     mut options: HistoryOptions,
     args: &'a [OsString],
@@ -605,9 +579,12 @@ mod tests {
             OsString::from_vec(b"one\nfile".to_vec()),
             "two".into(),
         ];
-        assert_eq!(path_suffix(&input, b"one\nfile\ntwo\n"), Some(1));
-        assert_eq!(path_suffix(&input, b""), None);
-        assert_eq!(path_suffix(&input, b"file\ntwo\n"), None);
+        assert_eq!(
+            crate::git::path_suffix(&input, b"one\nfile\ntwo\n"),
+            Some(1)
+        );
+        assert_eq!(crate::git::path_suffix(&input, b""), None);
+        assert_eq!(crate::git::path_suffix(&input, b"file\ntwo\n"), None);
     }
 
     #[test]

@@ -55,3 +55,25 @@ Rust 固定为集成本地提交 `58f6d35414a3755f0d19df9548fe645ddeeea113`。C 
 - 复跑时解包，另选一个空目录作 `$work`，用上文命令把代理编译为 `$work/bin/git`，再执行 `python3 matrix.py "$work" "$rust_tig" "$c_tig"`。驱动在该目录创建隔离仓库及 `evidence/`。
 - C 二进制 SHA-256 为 `b4aa28aff2bb8d85b0eaddd5aaede89b23cedcdd44463342cb917084012f688b`，Rust 二进制 SHA-256 为 `b518aa62d00b07a6178ea4d64431a405a1f5575237df92bce5bf706a65f4b820`。
 - 本轮为 C01 的生产入口兼容证据。记录的运行时差异等待裁决，K02 完整发布门保持，正式性能未复跑。
+
+## TIG_TRACE 与路径过滤复跑
+
+本轮从生产 `01f137be2aafd41eecd0ceb93244010058268342` 开始。冻结 C 证据来自 `/tmp/tig-k02-round2.Sv4TOR/evidence/c/test/tmp/{main/filter-args-test,status/file-filter-test}`，另以相同 C 产物重跑两个原脚本。C 的 trace 在实际进程启动处记录原字节，以空格分隔并保留行末空格，随后以 LF 结尾。含 LF 的参数因此在 trace 上跨物理行。无效 revision 的 Git stderr 也出现在文件，父目录不存在时 trace 写入失败未取代原错误或退出状态。
+
+候选在同步读取、异步读取及 Git 写命令的实际进程入口记录 argv，去掉外层 `sandbox-exec` 启动器并保留 Git 自己收到的 argv，包括全局选项。同步捕获的 stderr 和异步读出的 Git stderr 追加到同文件，仍交给原有错误处理。应用继续使用原有 stdout 批次、取消、进程组和 I/O 隔离。空值禁用 trace，打开失败、锁冲突或文件写入失败采用尽力记录。相对路径从解析 `-C` 和 alias 前缀后的启动目录解析。该文件是调用方显式指定的输出。
+
+显式 `--` 直接提供路径；隐式路径使用一次实际消费的 `rev-parse --no-revs --no-flags`，将结果按原 argv 后缀匹配，保留空格、LF 和非 UTF-8 字节。历史与 status 使用同一个分类方法。过滤关闭、空 argv 或已知显式分隔符时省掉相应分类请求。已启用的 status 过滤仍由 sandboxed porcelain v2 提供 NUL 状态记录、branch、staged、unstaged、rename、conflict 和 untracked，保留禁用 optional locks、lazy fetch 与 fsmonitor 的配置。
+
+### 冻结断言与真实请求差异
+
+- `main/filter-args-test`：C 的 3 条原断言通过。候选产生实际 trace，显示相同的 25 条提交正文。选中行为仍有差异，C 为第 1 行，候选为第 15 行。固定生产 `01f137be` 单独构建重跑得到与候选逐字节相同的画面。旧脚本寻找精确前缀 `git rev-parse` 和 `git log`，实际命令前有 `--no-pager` 或额外安全选项，grep 提前退出。C 的前三条分类查询用于拆分自己的 argv；候选已有显式 `-- common tracer`，直接保留路径及 `--exclude`、`--all` 给真实 `git log`。实际的 repo 查询用绝对 git-dir 和独立 toplevel 输出，避免在混合的换行分隔字段中误拆路径。候选的 Git 历史格式为按显示需求选列的 NUL 字段，保留异步首批与 Git 重写父提交，输出格式、选项次序和 C 的 raw 记录不同。
+- `status/file-filter-test`：C 的 6 条原断言通过。候选保留原屏幕和 stderr 两条通过断言，实际 trace 有一次分类和一次安全的 `status --porcelain=v2 -z ... -- subdir`。旧 grep 因全局选项提前退出。后续精确 `diff-index`、`diff-files`、`ls-files` 同样没有对应请求。这三类数据已经由有路径过滤的 porcelain 查询提供，额外执行会重复读取。候选 trace 中无 `update-index`。
+- 两个脚本及旧预期均保留。记录安全选项、区域设置所需的数据格式和真实请求，K02 不将该差异视为原断言通过。
+
+### 验收记录
+
+- 工作区合并 `a8b1b0ac` 保留原 C01 证据提交并引入固定生产基线。可单独合入的行为提交为 `2b1c2a8b0ca559def78048eabfe8a48d6b6d5185`。
+- Rust 1.97.0、Apple Git 2.50.1、macOS arm64。执行 `cargo test --locked --offline --release --target aarch64-apple-darwin` 与对应的 `cargo build`，31 条单测通过。候选二进制 SHA-256 为 `27701ec44890056729f1744bf50d90988a1c230d702f4c71c6f0d9ea2b2f737f`。两份原脚本逐个用 `script -q /dev/null /bin/sh <原脚本>`、冻结源码归档及各自 PATH 中的二进制运行，候选两个退出码均为 1。
+- 隔离 status 夹具验证目录过滤、隐式及显式 LF 路径、相对 trace、空值与不存在的父目录、Git stderr。过滤屏幕排除目录外改动，实际 argv 保留 LF，只有隐式路径执行分类，仓库文件（含索引和引用）的内容 SHA-256、inode 和 mtime 前后相同，无 `update-index`。
+- 固定 100,000 提交夹具启用 trace，`tig-pty-baseline ... large-history` 通过首屏、流式完整加载、跳到第一笔、退出 0、termios/光标恢复及进程组回收。单次 smoke 未计入正式性能门。原 `--w01` PTY 验收也在独立写夹具开启 trace 通过，保留锁冲突和过期资料拒绝。
+- 本地证据包为 `/tmp/tig-c01-trace.cxXYEb7H/evidence.tar.gz`，SHA-256 为 `0aa373e4aba2147e0fdb9eea35b64456d90bb820e484e3a6d0b3b1d5080fd0d8`。K02 的原始断言仍保留为红。

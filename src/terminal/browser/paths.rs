@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod tree;
 use super::*;
+use crate::git::trace::TraceCommand as _;
 use std::{
     ffi::OsStr,
     fs::OpenOptions,
@@ -933,7 +934,7 @@ impl Browser {
                         ],
                         false,
                     )
-                    .output()
+                    .traced_output()
                     .is_ok_and(|output| output.status.success())
                 {
                     view.revisions.push(arg.clone());
@@ -984,7 +985,7 @@ impl Browser {
         view.quote_high = !self
             .context
             .command(["config", "--type=bool", "--get", "core.quotePath"], false)
-            .output()
+            .traced_output()
             .is_ok_and(|out| out.status.success() && out.stdout == b"false\n");
         view.root = root.into_os_string();
         let source = tree_source(
@@ -1066,7 +1067,7 @@ impl Browser {
                 ],
                 false,
             )
-            .output()?;
+            .traced_output()?;
         if output.status.success()
             && let Some((oid, path, original)) = blamed_origin(&output.stdout)
         {
@@ -1138,7 +1139,7 @@ impl Browser {
                     ],
                     false,
                 )
-                .output()?;
+                .traced_output()?;
             if !output.status.success() {
                 self.report(Some(
                     String::from_utf8_lossy(&output.stderr).trim_end().into(),

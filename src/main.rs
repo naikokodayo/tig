@@ -33,7 +33,10 @@ fn run() -> io::Result<()> {
             println!("tig version {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        _ => terminal::run(launch, context),
+        _ => {
+            git::trace::configure(&context.cwd);
+            terminal::run(launch, context)
+        }
     }
 }
 
