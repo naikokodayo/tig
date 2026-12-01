@@ -1537,11 +1537,15 @@ impl Browser {
                 if self.enter_path()? || (self.focus == 0 && self.references_history(false)?) {
                     return Ok(true);
                 }
+                let height = self.areas(area)[self.focus].height;
                 let pane = self.panes[self.focus].as_mut().unwrap();
                 if let Some(row) = pane.patch.jump(pane.position) {
                     pane.position = row;
                     pane.segment = 0;
                     pane.status = None;
+                    if pane.stage.is_some() {
+                        pane.center_on_diff_selection(usize::from(height.saturating_sub(2)));
+                    }
                 } else if self.focus == 0 && pane.selected_oid().is_some() {
                     self.open_diff(true)?;
                 } else {

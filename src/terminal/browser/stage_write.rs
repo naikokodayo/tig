@@ -70,6 +70,9 @@ impl Browser {
         if pane.loading() || self.panes[0].as_ref().unwrap().loading() {
             return Err(invalid("Wait for the changes to finish loading"));
         }
+        if selection.group == Group::Untracked && pane.stage.is_some() && pane.rows.is_empty() {
+            return Err(invalid("Nothing to update"));
+        }
         if discard && selection.group != Group::Unstaged {
             return Err(invalid(if selection.group == Group::Staged {
                 "Cannot revert changes to staged files"
@@ -198,7 +201,17 @@ impl Browser {
                 let changes = current.as_ref()?;
                 let group = &changes[write.selection.group as usize];
                 let change = match &write.selection.change {
-                    Some(old) => Some(group.iter().find(|change| change.path == old.path)?.clone()),
+                    Some(old) => {
+                        let next = group.iter().find(|change| change.path == old.path).or_else(|| {
+                            if old.group != Group::Untracked || self.zoom {
+                                return None;
+                            }
+                            let row = self.stage_status()?.changes(old.group)
+                                .position(|change| change.path == old.path)?;
+                            group.get(row).or_else(|| group.last())
+                        })?;
+                        Some(next.clone())
+                    }
                     None if group.is_empty() => return None,
                     None => None,
                 };
@@ -208,9 +221,25 @@ impl Browser {
                 })
             })
             .flatten();
+        if current.is_some()
+            && self.focus == 1
+            && selection.is_none()
+            && write.selection.change.is_none()
+            && let Some(parent) = self.panes[0].as_mut()
+            && let Some(row) = parent.status_data.as_ref().and_then(|status| {
+                status.section_row(write.selection.group)
+            })
+        {
+            parent.position = row;
+        }
         let detail = if self.focus == 1 {
             self.panes[1].take().and_then(|mut pane| {
-                pane.stage = Some(selection?);
+                let selection = selection?;
+                if selection.group == Group::Untracked {
+                    pane.position = 0;
+                    pane.top = 0;
+                }
+                pane.stage = Some(selection);
                 Some(pane)
             })
         } else {
