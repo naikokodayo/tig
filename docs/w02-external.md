@@ -1,6 +1,6 @@
 # W02 · 分支切换、编辑器与用户命令
 
-W02 从协调者核准的集成提交 `3aeefeb04edcc487c461ad91a00c93cf25da0971` 开始。行为基准是上游 `d0e095978f15f90f273cb3dc7c496d65d290afe6` 的 C 实现、`tigrc` 和冻结测试。 [前置集成验收](r03-tree-blame-grep.md) · [上游编辑器及前台行为](../src/display.c) · [上游用户命令](../src/prompt.c)
+W02 从协调者核准的集成提交 `3aeefeb04edcc487c461ad91a00c93cf25da0971` 开始。行为基准是上游 `d0e095978f15f90f273cb3dc7c496d65d290afe6` 的 C 实现、`tigrc` 和冻结测试。 [前置集成验收](r03-tree-blame-grep.md) · [上游编辑器及前台行为](https://github.com/jonas/tig/blob/d0e095978f15f90f273cb3dc7c496d65d290afe6/src/display.c) · [上游用户命令](https://github.com/jonas/tig/blob/d0e095978f15f90f273cb3dc7c496d65d290afe6/src/prompt.c)
 
 - refs 和 reflog 的默认 `C` 从选中引用解析分支，确认后调用 Git。默认动作使用 `git checkout <branch> --`，工作区覆盖检查、索引锁与失败退出交给 Git。自定义命令按其配置执行。
 - `e` 和 `:edit` 使用所选文件与工作树根目录。编辑器按 `TIG_EDITOR`、`GIT_EDITOR`、`core.editor`、`VISUAL`、`EDITOR`、`vi` 的顺序选择。路径和行号通过独立的 argv 传给已配置的编辑器命令，以连字符或加号开头的路径加 `./` 以防被当作选项。历史树和 blob 使用写入后自动删除的临时文件，diff 使用工作树侧的路径和行号。

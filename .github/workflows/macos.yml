@@ -27,7 +27,9 @@ jobs:
           "$cargo" build --locked --release --bin test-graph
       - name: Compare installed candidate with frozen upstream
         run: |
-          git fetch --no-tags --depth=1 https://github.com/jonas/tig.git d0e095978f15f90f273cb3dc7c496d65d290afe6
+          upstream=d0e095978f15f90f273cb3dc7c496d65d290afe6
+          git fetch --no-tags --depth=1 https://github.com/jonas/tig.git "$upstream"
+          test "$(git rev-parse FETCH_HEAD)" = "$upstream"
           brew install ncurses readline pcre2
           rustc="$(rustup which --toolchain 1.97.0 rustc)"
           "$rustc" --edition 2021 tools/compat/k02.rs -o "$RUNNER_TEMP/tig-k02"
