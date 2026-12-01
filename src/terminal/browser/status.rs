@@ -4,8 +4,11 @@ use super::*;
 use crate::git::Repo;
 use std::{
     ffi::OsStr,
-    fs::OpenOptions,
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    fs::{self, OpenOptions},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::Path,
 };
 
@@ -40,6 +43,7 @@ pub(super) struct Change {
     pub code: u8,
     pub path: OsString,
     pub old_path: Option<OsString>,
+    version: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -172,8 +176,20 @@ impl Status {
         self.selections.get(row)?.as_ref()
     }
 
+    pub(super) fn changes(&self, group: Group) -> impl Iterator<Item = &Change> {
+        self.selections
+            .iter()
+            .flatten()
+            .filter_map(move |selection| {
+                selection
+                    .change
+                    .as_ref()
+                    .filter(|change| change.group == group)
+            })
+    }
+
     pub(super) fn read(&mut self, bytes: &[u8]) -> io::Result<Vec<Row>> {
-        let (headers, groups) = parse(bytes)?;
+        let (headers, groups) = self.snapshot(bytes)?;
         let branch = self.branch(&headers);
         let mut rows = Vec::new();
         let mut push = |text, selection| {
@@ -214,6 +230,52 @@ impl Status {
             }
         }
         Ok(rows)
+    }
+
+    fn snapshot<'a>(&self, bytes: &'a [u8]) -> io::Result<(Headers<'a>, [Vec<Change>; 3])> {
+        let (headers, mut groups) = parse(bytes)?;
+        let root = self.repo.work_tree.as_ref().unwrap();
+        for change in groups.iter_mut().flatten() {
+            change.version.extend_from_slice(headers.oid.as_bytes());
+            for path in change.old_path.iter().chain([&change.path]) {
+                let path = OsStr::from_bytes(
+                    path.as_bytes()
+                        .strip_suffix(b"/")
+                        .unwrap_or(path.as_bytes()),
+                );
+                match fs::symlink_metadata(root.join(path)) {
+                    Ok(metadata) => {
+                        for value in [
+                            metadata.dev() as u64,
+                            metadata.ino(),
+                            metadata.mode() as u64,
+                            metadata.size(),
+                            metadata.mtime() as u64,
+                            metadata.mtime_nsec() as u64,
+                            metadata.ctime() as u64,
+                            metadata.ctime_nsec() as u64,
+                        ] {
+                            change.version.extend_from_slice(&value.to_ne_bytes());
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => change.version.push(0),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok((headers, groups))
+    }
+
+    pub(super) fn fresh_changes(&self, bytes: &[u8]) -> io::Result<[Vec<Change>; 3]> {
+        Ok(self.snapshot(bytes)?.1)
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        self.repo.work_tree.as_ref().unwrap()
+    }
+
+    pub(super) fn git_dir(&self) -> &Path {
+        &self.repo.git_dir
     }
 
     pub(super) fn restored_row(&self, line: usize) -> usize {
@@ -307,6 +369,7 @@ fn parse(bytes: &[u8]) -> io::Result<(Headers<'_>, [Vec<Change>; 3])> {
                     code,
                     path: OsString::from_vec(path.to_vec()),
                     old_path: old_path.clone(),
+                    version: record.to_vec(),
                 });
             }
         }
@@ -344,13 +407,7 @@ impl Browser {
         )
     }
 
-    pub(super) fn load_status(&mut self, pane: &mut PaneState) -> io::Result<()> {
-        let repo = self
-            .context
-            .discover()?
-            .filter(|repo| repo.work_tree.is_some())
-            .ok_or_else(|| io::Error::other("The status view requires a working tree"))?;
-        let show_untracked = self.config.enabled(b"status-show-untracked-files", true);
+    pub(super) fn status_command(&self, show_untracked: bool) -> Command {
         let untracked = if !show_untracked {
             "--untracked-files=no"
         } else if self.config.enabled(b"status-show-untracked-dirs", true) {
@@ -369,6 +426,17 @@ impl Browser {
             "--",
         ]);
         command.args(self.status_paths());
+        command
+    }
+
+    pub(super) fn load_status(&mut self, pane: &mut PaneState) -> io::Result<()> {
+        let repo = self
+            .context
+            .discover()?
+            .filter(|repo| repo.work_tree.is_some())
+            .ok_or_else(|| io::Error::other("The status view requires a working tree"))?;
+        let show_untracked = self.config.enabled(b"status-show-untracked-files", true);
+        let command = self.status_command(show_untracked);
         let load = self.start(command)?;
         pane.status_data = Some(Status {
             repo,
@@ -474,6 +542,12 @@ impl Browser {
             return Ok(());
         }
 
+        pane.command = Some(self.start(self.stage_command(selection, false))?);
+        Ok(())
+    }
+
+    pub(super) fn stage_command(&self, selection: &Selection, for_write: bool) -> Command {
+        let change = selection.change.as_ref();
         let mut command = self.context.read_only_command(std::iter::empty::<&str>());
         if change.is_some() {
             for key in [
@@ -501,7 +575,19 @@ impl Browser {
                 .iter()
                 .map(|arg| OsStr::from_bytes(arg)),
         );
-        command.args(["--no-ext-diff", "--no-textconv", "--"]);
+        command.args(["--no-ext-diff", "--no-textconv"]);
+        if for_write {
+            command.args([
+                "--no-color",
+                "--word-diff=none",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--output-indicator-new=+",
+                "--output-indicator-old=-",
+                "--output-indicator-context= ",
+            ]);
+        }
+        command.arg("--");
         if let Some(change) = change {
             for path in change.old_path.iter().chain([&change.path]) {
                 let mut pathspec = OsString::from(":(top,literal)");
@@ -511,8 +597,7 @@ impl Browser {
         } else {
             command.args(self.status_paths());
         }
-        pane.command = Some(self.start(command)?);
-        Ok(())
+        command
     }
 
     pub(in crate::terminal) fn refresh_status_after_command(&mut self) -> io::Result<()> {
@@ -543,6 +628,8 @@ impl Browser {
                 pane.rows.clear();
                 pane.partial.clear();
                 pane.patch = Patch::default();
+                pane.stage_bytes.clear();
+                pane.stage_original = None;
                 pane.status = None;
                 pane.segment = 0;
                 pane.top_segment = 0;

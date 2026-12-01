@@ -224,7 +224,7 @@ pub struct Reference {
     pub name: OsString,
 }
 
-fn checked(output: Output) -> io::Result<Vec<u8>> {
+pub(crate) fn checked(output: Output) -> io::Result<Vec<u8>> {
     if output.status.success() {
         Ok(output.stdout)
     } else {
