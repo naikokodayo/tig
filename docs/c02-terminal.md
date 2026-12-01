@@ -17,17 +17,24 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 "$cargo197" test --locked --release --target aarch64-apple-darwin
 "$cargo197" build --locked --release --target aarch64-apple-darwin
 "$cargo197" tree --locked --target aarch64-apple-darwin -e features
-rustup run 1.81.0 cargo build --manifest-path tools/p01/Cargo.toml --locked --release
-TERM=xterm-256color TIG_PTY_TIMEOUT_MS=5000 \
-  tools/p01/target/release/tig-pty-baseline \
-  target/aarch64-apple-darwin/release/tig "$fixture/large" "$evidence/c02-session" c02-session
+RUSTC="$(rustup which --toolchain 1.81.0 rustc)" \
+RUSTDOC="$(rustup which --toolchain 1.81.0 rustdoc)" \
+  rustup run 1.81.0 cargo build --manifest-path tools/p01/Cargo.toml --locked --release
+export TERM=xterm-256color TIG_PTY_TIMEOUT_MS=5000
+driver=tools/p01/target/release/tig-pty-baseline
+tig=target/aarch64-apple-darwin/release/tig
+for scenario in c02-session c02-cancel c02-signal; do
+  "$driver" "$tig" "$fixture/large" "$evidence/$scenario" "$scenario" || exit 1
+done
+"$driver" "$tig" "$fixture/small" "$evidence/small" small
 ```
 
-`fixture` 指向 [P02 验收夹具](p02-prototype.md)，`evidence` 指向已存在的结果父目录。将最后两个参数替换为独立新目录和场景名可复跑 `c02-cancel`、`c02-signal`。驱动使用真实 PTY 与 Git 只读夹具。Git shim 记录各次启动，取消和异常用例另外挂起真实 Git 详情完成后的进程组，检查组与后代 PID 都已消失。
+`fixture` 指向 [P02 验收夹具](p02-prototype.md)，`evidence` 指向已存在的结果父目录，各场景由驱动创建独立新目录。C02 场景在结果目录创建指回 Rust 驱动的 `git` 链接，只有使用该调用名及配套环境才进入测试 shim，Git 参数按原 `OsString` 传递。记录各次启动的 PID 与 PGID，取消和异常用例在真实 Git 详情完成后挂起相应进程组，并检查组与后代 PID 都已消失。普通 `small` 使用原基准路径。
 
 - 锁定测试 9/9。生产入口通过 3 个 C02 PTY 场景、14 个原 P02 PTY 场景、2 个大历史和大 diff 场景。重复 10 次的分栏场景全部通过，同一个场景验证两种布局、最大化恢复、选中提交、分别刷新历史和详情，以及严格 termios、光标和备用屏恢复。
 - C02 的详情替换和 `z` 取消在会话退出前已回收旧组与后代。活动详情上的 SIGTERM 验证信号退出、终端恢复和后代回收。P04 的 7 个活动 Git 回归原样通过，包括首批前退出或信号、首批后错误及加载途中翻页。
 - 十万提交的单次 `large-history` 首个已知提交锚点为 34.5 ms，历史末行可见并正常退出。正式性能预算沿用 P04 配对证据。
 - 保留的原型 `focus` 用例首按 Tab 预期焦点由主栏移至详情，依赖原型固定的焦点策略。生产遵循上游默认 `focus-child=yes`，新 PTY 用例覆盖从详情切回主栏。配置化焦点策略与配对基准中的 `focus-child=no` 由 C03 接入。
+- Rust shim 跟进使用原 C02 生产二进制，单独复跑 `c02-session`、`c02-cancel`、`c02-signal` 和普通 `small`，四项均通过原有严格恢复断言。普通场景未创建 shim 或进程日志，直接调用缺少 fixture 环境的 `git` 链接被拒绝。原 C02 证据保留，上述历史次数包含原 Shell shim 的运行。
 
 当前以主历史、详情与管道入口验证终端宿主。完整视图、配置、自动仓库刷新和外部编辑器交接由相应后续任务集成。
