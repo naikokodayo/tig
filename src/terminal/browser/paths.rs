@@ -1193,6 +1193,15 @@ impl Browser {
                 revision: Some(revision.into()),
             });
         }
+        if pane.stage.is_some()
+            && let Some((path, old, line)) = pane.patch.line_location(pane.position)
+        {
+            return Some(FileSelection {
+                path,
+                line: (!old).then_some(line),
+                revision: None,
+            });
+        }
         if let Some(path) = pane.patch.file_at(pane.position) {
             return Some(FileSelection {
                 path,

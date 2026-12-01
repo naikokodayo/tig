@@ -1,0 +1,19 @@
+side	case	status	bytes_unchanged	files_compared	ready_us	diff_response_us	termios_restored	process_group_reaped
+c	r04-tags	true	true	56	127584		true	true
+c	r04-remotes	true	true	56	111477		true	true
+c	r04-replace	true	true	56	108915		true	true
+c	r04-ref-diff	true	true	56	105484	26739	true	true
+c	r04-replace-diff	true	true	56	106784	28353	true	true
+c	r04-reflog-diff	true	true	56	138996	31737	true	true
+c	r04-stash-diff	true	true	56	140932	26293	true	true
+c	r04-worktree	true	true	56	97945		true	true
+c	r04-refresh	true	true	58	103982		true	true
+rust	r04-tags	true	true	56	1220018		true	true
+rust	r04-remotes	true	true	56	96163		true	true
+rust	r04-replace	true	true	56	95612		true	true
+rust	r04-ref-diff	true	true	56	94922	19756	true	true
+rust	r04-replace-diff	true	true	56	94610	17806	true	true
+rust	r04-reflog-diff	true	true	56	46961	18173	true	true
+rust	r04-stash-diff	true	true	56	84348	17298	true	true
+rust	r04-worktree	true	true	56	94201		true	true
+rust	r04-refresh	true	true	58	100094		true	true

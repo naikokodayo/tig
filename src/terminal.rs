@@ -301,6 +301,12 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
                 return screen.leave();
             }
             app.refresh_status_after_command()?;
+            let result = result.and_then(|message| {
+                if message.is_none() && !external.echo {
+                    app.refresh_references_after_command()?;
+                }
+                Ok(message)
+            });
             app.report(result.unwrap_or_else(|error| Some(error.to_string())));
             app.update(&mut views, viewport(size))?;
             dirty = true;

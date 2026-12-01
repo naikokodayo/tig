@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod help;
 mod paths;
+mod references;
 mod requests;
 mod status;
 pub(super) use requests::External;
@@ -79,11 +80,15 @@ struct PaneState {
     blob_path: Option<OsString>,
     blob_origin: Option<(Option<String>, OsString)>,
     number_interval: Option<usize>,
+    ascii_ref_numbers: bool,
+    center_reference: bool,
     tab_size: usize,
     wrap: bool,
     segment: usize,
     top_segment: usize,
     history: Option<History>,
+    references: Option<references::References>,
+    reference_history_revision: Option<OsString>,
     initial_history: bool,
     rows: Vec<Row>,
     position: usize,
@@ -112,11 +117,15 @@ impl PaneState {
             blob_path: None,
             blob_origin: None,
             number_interval: None,
+            ascii_ref_numbers: false,
+            center_reference: false,
             tab_size: 8,
             wrap: false,
             segment: 0,
             top_segment: 0,
             history: None,
+            references: None,
+            reference_history_revision: None,
             initial_history: false,
             rows: Vec::new(),
             position: 0,
@@ -158,6 +167,8 @@ impl PaneState {
         if self.label == "help" {
             return;
         }
+        self.ascii_ref_numbers =
+            self.references.is_some() && config.value(b"line-graphics") == Some(b"ascii");
         let wrap = matches!(
             self.format,
             Format::Text | Format::Diff | Format::Blob | Format::Log
@@ -312,18 +323,21 @@ impl PaneState {
 
     fn reference(&self) -> Option<std::borrow::Cow<'_, str>> {
         self.path_reference().or_else(|| {
-            self.blob_path
-                .as_deref()
-                .and_then(std::ffi::OsStr::to_str)
-                .or_else(|| self.patch.commit_at(self.position))
-                .or_else(|| self.selected_oid())
+            self.reference_name()
+                .or_else(|| {
+                    self.blob_path
+                        .as_deref()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .or_else(|| self.patch.commit_at(self.position))
+                        .or_else(|| self.selected_oid())
+                })
                 .map(Into::into)
         })
     }
 
     fn selected_oid(&self) -> Option<&str> {
         let row = self.rows.get(self.position)?;
-        if self.format == Format::Text {
+        if self.format == Format::Text && self.references.is_none() {
             diff::commit(row.text.as_bytes())
         } else {
             row.oid.as_deref()
@@ -355,7 +369,11 @@ impl PaneState {
                 } else {
                     String::new()
                 };
-                format!("{number:>width$}│ {}", clean(&row.text, self.tab_size))
+                let divider = if self.ascii_ref_numbers { '|' } else { '│' };
+                format!(
+                    "{number:>width$}{divider} {}",
+                    clean(&row.text, self.tab_size)
+                )
             }
             _ => clean(&row.text, self.tab_size),
         }
@@ -398,6 +416,9 @@ impl PaneState {
     }
 
     fn align_viewport(&mut self, width: usize, visible: usize) {
+        if std::mem::take(&mut self.center_reference) && self.rows.len() > visible {
+            self.top = self.position.saturating_sub(visible.saturating_sub(1) / 2);
+        }
         if std::mem::take(&mut self.center_selection)
             && (self.position < self.top || self.position >= self.top.saturating_add(visible))
         {
@@ -571,6 +592,12 @@ impl Browser {
         } else {
             Vec::new()
         };
+        let references = match launch.view {
+            View::Refs => Some(references::Kind::Refs),
+            View::Reflog => Some(references::Kind::Reflog),
+            View::Stash => Some(references::Kind::Stash),
+            _ => None,
+        };
         let (label, format, source) = match (launch.view, launch.stdin) {
             (_, StdinRoute::Pager) | (View::Pager, _) => ("pager", Format::Text, Source::Input),
             (View::Diff, StdinRoute::Diff) => ("diff", Format::Diff, Source::Input),
@@ -603,6 +630,7 @@ impl Browser {
                 Format::Blame,
                 paths::blame_source(&config, &launch.args),
             ),
+            _ if references.is_some() => ("", Format::Text, Source::Input),
             _ => {
                 return Err(io::Error::other(
                     "view is not available in this migration stage",
@@ -641,6 +669,10 @@ impl Browser {
             status_cli: launch.view == View::Status,
             help: None,
         };
+        if let Some(kind) = references {
+            app.open_references(kind, launch.args, launch.initial_line)?;
+            return Ok(app);
+        }
         app.setup_path_view(&mut pane, &app.launch_args);
         match &pane.source {
             Source::Status => app.load_status(&mut pane)?,
@@ -876,12 +908,22 @@ impl Browser {
         if let Some(pane) = self.panes[0].as_mut()
             && let Some(oid) = pane.selected_oid()
         {
-            if pane.format == Format::Text && self.context.discover()?.is_none() {
+            if pane.format == Format::Text
+                && pane.references.is_none()
+                && self.context.discover()?.is_none()
+            {
                 pane.status = Some("The diff view is disabled in pager mode".into());
                 return Ok(());
             }
             let oid = oid.to_owned();
             self.open_diff_at(&oid, focus)?;
+        } else if self.linked_oid.is_some()
+            && self.panes[0]
+                .as_ref()
+                .is_some_and(|pane| pane.references.is_some())
+        {
+            self.panes[1] = None;
+            self.linked_oid = None;
         }
         Ok(())
     }
@@ -890,11 +932,25 @@ impl Browser {
         if !focus && self.linked_oid.as_deref() == Some(oid) {
             return Ok(());
         }
-        let source = Self::diff_source(&self.config, Some(oid), &self.launch_args, false);
+        let source = if let Some(view) = self.panes[0]
+            .as_ref()
+            .and_then(|pane| pane.references.as_ref())
+        {
+            self.reference_diff_source(view.kind, oid)
+        } else {
+            Self::diff_source(&self.config, Some(oid), &self.launch_args, false)
+        };
         let Source::Git { args, .. } = &source else {
             unreachable!()
         };
-        let command = self.context.command(args, false);
+        let command = if self.panes[0]
+            .as_ref()
+            .is_some_and(|pane| pane.references.is_some())
+        {
+            self.context.read_only_command(args)
+        } else {
+            self.context.command(args, false)
+        };
         let mut pane = PaneState::new("diff", Format::Diff, source);
         pane.diff_revision = Some(oid.into());
         self.panes[1] = None;
@@ -910,6 +966,25 @@ impl Browser {
     }
 
     fn refresh(&mut self) -> io::Result<()> {
+        match self.refresh_references() {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                self.report(Some(error.to_string()));
+                return Ok(());
+            }
+        }
+        let reference_kind = self.panes[0]
+            .as_ref()
+            .and_then(|pane| pane.references.as_ref())
+            .map(|view| view.kind);
+        let reference_diff = reference_kind
+            .zip(
+                self.panes[self.focus]
+                    .as_ref()
+                    .and_then(|pane| pane.diff_revision.as_deref()),
+            )
+            .map(|(kind, oid)| self.reference_diff_source(kind, oid));
         let pane = self.panes[self.focus].as_mut().unwrap();
         if matches!(pane.source, Source::Status) {
             return self.refresh_status_view();
@@ -918,19 +993,29 @@ impl Browser {
             pane.status = Some("Cannot reload immutable blob".into());
         } else if matches!(pane.source, Source::Git { stdin: false, .. }) {
             pane.initial_history = false;
-            pane.configure_history(&self.config, &self.history_args);
+            if pane.reference_history_revision.is_some() {
+                pane.configure_reference_history(&self.config);
+            } else {
+                pane.configure_history(&self.config, &self.history_args);
+            }
             if pane.format == Format::Diff {
-                pane.source = Self::diff_source(
-                    &self.config,
-                    pane.diff_revision.as_deref(),
-                    &self.launch_args,
-                    false,
-                );
+                pane.source = reference_diff.unwrap_or_else(|| {
+                    Self::diff_source(
+                        &self.config,
+                        pane.diff_revision.as_deref(),
+                        &self.launch_args,
+                        false,
+                    )
+                });
             }
             let Source::Git { args, .. } = &pane.source else {
                 unreachable!()
             };
-            let command = self.context.command(args, false);
+            let command = if reference_kind.is_some() {
+                self.context.read_only_command(args)
+            } else {
+                self.context.command(args, false)
+            };
             pane.pending_oid = if pane.format == Format::Log || pane.paths.is_some() {
                 None
             } else {
@@ -1024,7 +1109,7 @@ impl Browser {
                 self.show_stage(false)?;
             }
             KeyCode::Enter => {
-                if self.enter_path()? {
+                if self.enter_path()? || (self.focus == 0 && self.references_history(false)?) {
                     return Ok(true);
                 }
                 let pane = self.panes[self.focus].as_mut().unwrap();
@@ -1038,6 +1123,7 @@ impl Browser {
                     return self.key(KeyCode::Down, area);
                 }
             }
+            KeyCode::Char('m') if self.focus == 0 && self.references_history(true)? => {}
             KeyCode::Char('l' | 'm') => {
                 while self.return_from_status() || self.restore_path_layout() {}
                 self.switch_history_view(if key == KeyCode::Char('l') {
