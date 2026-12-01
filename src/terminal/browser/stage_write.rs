@@ -58,12 +58,9 @@ impl Browser {
 
     fn prepare_stage_write(&self, request: &[u8], width: usize) -> io::Result<WriteSelection> {
         let pane = self.panes[self.focus].as_ref().unwrap();
-        let status = self.panes[0]
-            .as_ref()
-            .unwrap()
-            .status_data
-            .as_ref()
-            .unwrap();
+        let status = self
+            .stage_status()
+            .ok_or_else(|| invalid("Open the status view and select a file"))?;
         let selection = self
             .selected_change()
             .ok_or_else(|| invalid("Nothing to update"))?;
@@ -176,6 +173,7 @@ impl Browser {
             .then(|| self.current_changes().ok())
             .flatten();
         if self.focus == 0
+            && self.panes[0].as_ref().unwrap().status_data.is_some()
             && let Some(current) = &current
             && let Some(change) = &write.selection.change
         {
@@ -209,13 +207,16 @@ impl Browser {
                 })
             })
             .flatten();
-        let detail = selection.map(|selection| {
-            let mut pane = self.panes[1].take().unwrap();
-            pane.stage = Some(selection);
-            pane
-        });
+        let detail = if self.focus == 1 {
+            self.panes[1].take().and_then(|mut pane| {
+                pane.stage = Some(selection?);
+                Some(pane)
+            })
+        } else {
+            None
+        };
         self.focus = 0;
-        self.refresh_status_view()?;
+        self.refresh()?;
         if let Some(detail) = detail {
             self.panes[1] = Some(detail);
             self.focus = 1;
@@ -226,23 +227,17 @@ impl Browser {
     }
 
     fn current_changes(&self) -> io::Result<[Vec<Change>; 3]> {
-        let status = self.panes[0]
-            .as_ref()
-            .unwrap()
-            .status_data
-            .as_ref()
-            .unwrap();
+        let status = self
+            .stage_status()
+            .ok_or_else(|| invalid("Open the status view and select a file"))?;
         let show_untracked = self.config.enabled(b"status-show-untracked-files", true);
         status.fresh_changes(&checked(self.status_command(show_untracked).output()?)?)
     }
 
     fn apply_stage_write(&self, write: &WriteSelection) -> io::Result<()> {
-        let status = self.panes[0]
-            .as_ref()
-            .unwrap()
-            .status_data
-            .as_ref()
-            .unwrap();
+        let status = self
+            .stage_status()
+            .ok_or_else(|| invalid("Open the status view and select a file"))?;
         let root = Context::new(status.root().to_path_buf());
         let index_path = checked(
             self.context

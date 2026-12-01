@@ -256,6 +256,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
     let mut dirty = !app.loading();
     let mut frame_due = None;
     let mut next_history_frame = Instant::now();
+    let mut periodic = None;
     let mut input_ready = false;
     loop {
         let signal = interrupted.load(Ordering::Relaxed) as libc::c_int;
@@ -352,9 +353,8 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             if external.editor && !matches!(&result, Ok(None)) {
                 app.disable_editor_line_number();
             }
-            app.refresh_status_after_command()?;
             if !external.echo
-                && let Err(error) = app.refresh_references_after_command()
+                && let Err(error) = app.refresh_after_command()
                 && matches!(&result, Ok(None))
             {
                 result = Err(error);
@@ -362,6 +362,17 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             app.report(result.unwrap_or_else(|error| Some(error.to_string())));
             app.update(&mut views, viewport(size))?;
             dirty = true;
+        }
+
+        if let Some(interval) = app.refresh_interval() {
+            let now = Instant::now();
+            let due = periodic.get_or_insert(now + interval);
+            if *due <= now {
+                *due = now + interval;
+                app.refresh_periodic()?;
+            }
+        } else {
+            periodic = None;
         }
 
         if let Some(path) = app.requested_script.take() {
@@ -439,6 +450,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
         let timeout = deadline
             .into_iter()
             .chain(frame_due)
+            .chain(periodic)
             .min()
             .map_or(-1, |due| {
                 let ms = due.saturating_duration_since(Instant::now()).as_millis();

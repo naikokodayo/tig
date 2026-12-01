@@ -15,6 +15,32 @@ fn git(repo: &Path, args: &[&OsStr]) -> io::Result<Vec<u8>> {
     }
 }
 
+pub(super) fn main_refresh(
+    session: &mut Session,
+    repo: &Path,
+    evidence: &Path,
+) -> io::Result<bool> {
+    while session.read(20)? {}
+    let bytes = session.transcript.len();
+    let idle = Instant::now();
+    while idle.elapsed() < Duration::from_millis(2200) {
+        session.read(40)?;
+    }
+    let emitted = session.transcript.len() - bytes;
+    fs::write(evidence.join("idle-bytes.txt"), format!("{emitted}\n"))?;
+    git(repo, &["add", "--", "unstaged.txt"].map(OsStr::new))?;
+    let refreshed = session.anchor(Instant::now(), "Staged changes")?.is_some();
+    fs::write(
+        evidence.join("periodic.screen"),
+        session.screen.screen().contents(),
+    )?;
+    session.master.write_all(b"\r")?;
+    let staged = session
+        .anchor(Instant::now(), "+unstaged-preview")?
+        .is_some();
+    Ok(emitted == 0 && refreshed && staged)
+}
+
 pub(super) fn fixture(repo: &Path) -> io::Result<()> {
     fs::create_dir(repo)?;
     let git = |args: &[&str]| git(repo, &args.iter().map(OsStr::new).collect::<Vec<_>>());
