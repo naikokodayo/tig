@@ -38,3 +38,10 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 
 - 固定 C 与锁定的 Rust 1.97 arm64 产物在独立 `PATH` 中分别运行原 `main/stdin-test`、`refs/filter-test`、`refs/replace-test`、`reflog/default-test`、`script/comment-test` 和 `main/search-test`。仅为夹具进程设置 `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=master`，使初始分支匹配原断言。每侧 15/15 原断言通过，其中 comment/search 的 9 份屏幕逐字节相同，其余 6 份中有 5 份仅空白不同。冻结 C 与 Rust 图工具各通过 23/23 原图断言，ASan 专属脚本仍由原框架跳过。
 - Rust 单测 23/23。原 PTY 驱动的小仓库和十万提交 smoke 通过，后者完整尾跳至 100,000 条。延迟 Git shim 确认首条在历史管道关闭前已绘制，退出后进程回收。此轮只覆盖上述差分和 smoke，正式发布门另行验证。
+
+## C03 列配置与 log 补验
+
+基于 `a2313325c5817227f179768e1a90b7326a5046a6`。主历史读取 C03 的列优先级，应用日期、作者、提交者与行号设置。管道 raw 历史保留够用的原始标识和时间字段，切换日期列时可重排已读取记录。引用格式、隐藏规则和选择同步到主历史打开的详情。log 默认使用 Git medium 格式，仍接受显式 pretty 选项。引用行按完整 OID 插入，分栏后统计宽度随 log 窗格更新。
+
+- 锁定的 Rust 1.97 macOS arm64 产物与固定 C 原样运行 11 个脚本。两侧各通过 36 条断言，覆盖 `main/date`、`main/default`、`tigrc/view-column`、`log/{pretty-format,start-on-line,diff-stat,submodule}`、`main/{pretty-raw,stdin,search}` 和 `script/comment`。comment/search 的 9 份屏幕逐字节一致。原脚本通过独立 `PATH` 和保持主端开启的 PTY 运行，避免测试驱动把 EOF 当作终端按键。
+- Rust 单测 28/28，C 和 Rust 图工具各通过 23/23 原图断言。ASan 专属脚本由原框架跳过。小仓库、首批前后 Git 进程检查以及十万提交完整尾跳 smoke 通过。正式发布验收未运行。
