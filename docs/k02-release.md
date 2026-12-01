@@ -41,3 +41,11 @@ work=$(mktemp -d /tmp/tig-k02-release.XXXXXX)
 - 发布运行器单测 4/4 通过，覆盖第 15/25 条选中状态、候选缺失、新增断言差异、跳过理由变化、实际 trace 篡改和产物绑定失效。旧入口曾在隔离 checkout 改写脚本并验证拒绝。当前入口改用真实冻结归档派生的临时夹具做篡改负控。
 
 本轮为定向诊断，沿用 [已记录的冻结全量 C 基线](k02-replay.md)，未重跑第四轮全量配对，因此未生成发布通过标记。
+
+## 无测试源克隆复验
+
+在合入 `dc66b0c8218ea77c0b9c4860a4105ae87aa28166` 后，从无 `test/` 的干净克隆使用 Rust 1.97.0 编译严格与发布两个验证入口。候选在该生产 SHA 的归档上以 `--locked --offline --release` 构建，复用本机依赖编译缓存。由同一克隆调用发布入口的定向复跑阶段。实际生成的 Cargo 源包保留 Rust 入口，归档清单无旧 `test/` 或 C/Shell 原件。
+
+冻结 C 四个定向脚本通过 19 条原断言。Rust 的 Readline 原跳过、真实 PTY 两侧各 2 条预加载与 8 条普通搜索、两侧缺屏负控，以及 `filter-args` 的两条原 trace 失败和 `file-filter` 的原退出 1 与四条未到达断言均有原始记录。附加的 `no-matching-commmits-test` 两侧各通过两条原断言。Tig 以 1 退出，stderr 逐字匹配，未生成屏幕，原断言脚本退出 0。发布运行器单测通过 5/5，改写归档派生夹具和篡改 tar 均被拒绝。
+
+证据根目录为 `/tmp/tig-k02-objects.TIjghV/`。构建、单测、包清单分别见 `cache-build.log`、`gate-tests.log` 与 `package-tar.txt`，补测和原始执行见 `cached/` 中的 `release.tsv`、`inputs.sha256`、`pair/*/test/tmp/` 和两份 `*-invalid-revision.log`。重复的冷构建在依赖编译阶段停止。完整发布矩阵留待 R02 集成。
