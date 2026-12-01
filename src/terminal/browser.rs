@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::view::{clean, move_to, send_lines};
+use super::{
+    history::{self, History, HistoryOptions},
+    view::{clean, move_to, send_lines},
+};
 use crate::{
     cli::{Launch, StdinRoute, View},
+    config::Config,
     git::{Context, ReadEvent, ReadEventKind, ReadProcess},
 };
 use nsh_platform_tui::AppView;
@@ -14,7 +18,10 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read},
-    os::fd::{AsFd, AsRawFd},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::ffi::OsStringExt,
+    },
     process::Command,
     sync::{
         mpsc::{sync_channel, Receiver, SyncSender},
@@ -34,13 +41,14 @@ const SHOW_ARGS: &[&str] = &[
 ];
 
 struct Row {
-    oid: Option<String>,
+    oid: Option<Arc<str>>,
     text: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
     History,
+    Log,
     Raw,
     Text,
     Diff,
@@ -58,6 +66,8 @@ struct PaneState {
     command: Option<(u64, ReadProcess)>,
     input: Option<File>,
     partial: Vec<u8>,
+    history: Option<History>,
+    initial_history: bool,
     rows: Vec<Row>,
     position: usize,
     top: usize,
@@ -75,6 +85,8 @@ impl PaneState {
             command: None,
             input: None,
             partial: Vec::new(),
+            history: None,
+            initial_history: false,
             rows: Vec::new(),
             position: 0,
             top: 0,
@@ -84,20 +96,58 @@ impl PaneState {
         }
     }
 
+    fn configure_history(&mut self, config: &Config, launch_args: &[OsString]) {
+        let Source::Git { args, stdin } = &mut self.source else {
+            return;
+        };
+        let key = match self.format {
+            Format::History => b"main-options".as_slice(),
+            Format::Log => b"log-options".as_slice(),
+            _ => return,
+        };
+        let options = HistoryOptions::from_config(config);
+        let input: Vec<_> = config
+            .values(key)
+            .iter()
+            .cloned()
+            .map(OsString::from_vec)
+            .chain(launch_args.iter().cloned())
+            .collect();
+        if self.format == Format::History {
+            let (history, command) = History::command(options, &input, *stdin);
+            self.history = Some(history);
+            *args = command;
+        } else {
+            *args = history::log_command(options, &input);
+        }
+    }
+
     fn loading(&self) -> bool {
         self.command.is_some() || self.input.is_some()
     }
 
     fn line(&mut self, line: &[u8]) {
-        let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if let Some(history) = &mut self.history {
+            if let Some((oid, text)) = history.row(line) {
+                self.rows.push(Row {
+                    oid: Some(oid),
+                    text,
+                });
+            }
+            return;
+        }
+        let bytes = line;
+        let line = String::from_utf8_lossy(bytes);
         match self.format {
-            Format::History => {
-                if let Some((oid, subject)) = line.split_once(' ') {
-                    self.rows.push(Row {
-                        oid: Some(oid.into()),
-                        text: subject.into(),
-                    });
-                }
+            Format::History => unreachable!("history parser"),
+            Format::Log => {
+                let oid = history::commit_in_log(bytes)
+                    .or_else(|| self.rows.last().and_then(|row| row.oid.clone()));
+                self.rows.push(Row {
+                    oid,
+                    text: line.into_owned(),
+                });
             }
             Format::Raw => {
                 if let Some(oid) = line
@@ -162,7 +212,7 @@ impl PaneState {
         if let Some(oid) = &self.pending_oid
             && let Some(offset) = self.rows[before..]
                 .iter()
-                .position(|row| row.oid.as_ref() == Some(oid))
+                .position(|row| row.oid.as_deref() == Some(oid))
         {
             self.position = before + offset;
             self.pending_line = None;
@@ -207,7 +257,7 @@ impl PaneState {
             .skip(self.top)
             .take(visible)
             .map(|(i, row)| match &row.oid {
-                Some(oid) => {
+                Some(oid) if self.format != Format::Log => {
                     let marker = if i == self.position { '>' } else { ' ' };
                     format!(
                         "{marker} {} {}",
@@ -215,7 +265,7 @@ impl PaneState {
                         clean(&row.text)
                     )
                 }
-                None => clean(&row.text),
+                _ => clean(&row.text),
             });
         let report = self.status.iter().map(|status| clean(status));
         send_lines(
@@ -239,6 +289,8 @@ pub(super) struct Browser {
     sender: SyncSender<ReadEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
     next_id: u64,
+    pub(super) config: Config,
+    history_args: Vec<OsString>,
 }
 
 fn git_source(args: &[&str], extra: Vec<OsString>, stdin: bool) -> Source {
@@ -253,8 +305,14 @@ impl Browser {
         launch: Launch,
         context: Context,
         wake: Arc<dyn Fn() + Send + Sync>,
+        config: Config,
     ) -> io::Result<Self> {
         let forward = launch.stdin == StdinRoute::Git;
+        let history_args = if matches!(launch.view, View::Main | View::Log) {
+            launch.args.clone()
+        } else {
+            Vec::new()
+        };
         let (label, format, source) = match (launch.view, launch.stdin) {
             (_, StdinRoute::Pager) | (View::Pager, _) => ("pager", Format::Text, Source::Input),
             (View::Diff, StdinRoute::Diff) => ("diff", Format::Diff, Source::Input),
@@ -262,11 +320,18 @@ impl Browser {
             (View::Main, _) => (
                 "main",
                 Format::History,
-                git_source(
-                    &["log", "--no-color", "--format=%H %s"],
-                    launch.args,
-                    forward,
-                ),
+                Source::Git {
+                    args: Vec::new(),
+                    stdin: forward,
+                },
+            ),
+            (View::Log, _) => (
+                "log",
+                Format::Log,
+                Source::Git {
+                    args: Vec::new(),
+                    stdin: false,
+                },
             ),
             (View::Diff, _) => (
                 "diff",
@@ -281,6 +346,8 @@ impl Browser {
         };
         let focus = usize::from(matches!(format, Format::Text | Format::Diff));
         let mut pane = PaneState::new(label, format, source);
+        pane.configure_history(&config, &history_args);
+        pane.initial_history = format == Format::History;
         pane.pending_line = launch.initial_line;
         let (sender, events) = sync_channel(8);
         let mut app = Self {
@@ -293,6 +360,8 @@ impl Browser {
             sender,
             wake,
             next_id: 0,
+            config,
+            history_args,
         };
         match &pane.source {
             Source::Input => {
@@ -368,6 +437,9 @@ impl Browser {
                     if !output.status.success() {
                         return Err(io::Error::other(output));
                     }
+                    if std::mem::take(&mut pane.initial_history) && pane.rows.is_empty() {
+                        return Err(io::Error::other("No revisions match the given arguments."));
+                    }
                 }
                 ReadEventKind::Error(error) => return Err(error),
             }
@@ -392,10 +464,20 @@ impl Browser {
             if !focus && self.linked_oid.as_deref() == Some(&oid) {
                 return Ok(());
             }
+            let mailmap = if HistoryOptions::from_config(&self.config).mailmap {
+                "--use-mailmap"
+            } else {
+                "--no-use-mailmap"
+            };
             let args = SHOW_ARGS
                 .iter()
                 .map(OsString::from)
-                .chain(["--end-of-options".into(), oid.clone().into(), "--".into()])
+                .chain([
+                    mailmap.into(),
+                    "--end-of-options".into(),
+                    oid.clone().into(),
+                    "--".into(),
+                ])
                 .collect::<Vec<_>>();
             let command = self.context.command(&args, false);
             let mut pane = PaneState::new("diff", Format::Diff, Source::Git { args, stdin: false });
@@ -413,9 +495,18 @@ impl Browser {
 
     fn refresh(&mut self) -> io::Result<()> {
         let pane = self.panes[self.focus].as_mut().unwrap();
-        if let Source::Git { args, stdin: false } = &pane.source {
+        if matches!(pane.source, Source::Git { stdin: false, .. }) {
+            pane.initial_history = false;
+            pane.configure_history(&self.config, &self.history_args);
+            let Source::Git { args, .. } = &pane.source else {
+                unreachable!()
+            };
             let command = self.context.command(args, false);
-            pane.pending_oid = pane.selected_oid().map(str::to_owned);
+            pane.pending_oid = if pane.format == Format::Log {
+                None
+            } else {
+                pane.selected_oid().map(str::to_owned)
+            };
             pane.pending_line = Some(pane.position);
             pane.command = None;
             pane.position = 0;
@@ -427,6 +518,31 @@ impl Browser {
         } else {
             pane.status = Some("This view can not be refreshed".into());
         }
+        Ok(())
+    }
+
+    fn switch_history_view(&mut self, format: Format) -> io::Result<()> {
+        let Some(current) = self.panes[0].as_ref() else {
+            return Ok(());
+        };
+        if !matches!(current.source, Source::Git { stdin: false, .. })
+            || !matches!(current.format, Format::History | Format::Log)
+        {
+            return Ok(());
+        }
+        if current.format != format {
+            let label = if format == Format::Log { "log" } else { "main" };
+            let mut pane = PaneState::new(label, format, git_source(&[], Vec::new(), false));
+            pane.configure_history(&self.config, &self.history_args);
+            if let Source::Git { args, .. } = &pane.source {
+                pane.command = Some(self.start(self.context.command(args, false))?);
+            }
+            self.panes[0] = Some(pane);
+        }
+        self.panes[1] = None;
+        self.focus = 0;
+        self.zoom = false;
+        self.linked_oid = None;
         Ok(())
     }
 
@@ -442,6 +558,8 @@ impl Browser {
                 self.focus ^= 1
             }
             KeyCode::Char('O') if self.panes.iter().all(Option::is_some) => self.zoom = !self.zoom,
+            KeyCode::Char('l') => self.switch_history_view(Format::Log)?,
+            KeyCode::Char('m') => self.switch_history_view(Format::History)?,
             KeyCode::Enter if self.focus == 0 => self.open_diff(true)?,
             KeyCode::Esc | KeyCode::Char('q') if self.panes.iter().all(Option::is_some) => {
                 self.panes[1] = None;
@@ -548,16 +666,25 @@ mod tests {
     #[test]
     fn history_batches_preserve_selection_and_unterminated_line() {
         let mut pane = PaneState::new("main", Format::History, Source::Input);
-        pane.pending_oid = Some("second".into());
+        let (history, _) = History::command(HistoryOptions::default(), &[], false);
+        pane.history = Some(history);
+        let first = "1".repeat(40);
+        let second = "2".repeat(40);
+        let third = "3".repeat(40);
+        pane.pending_oid = Some(second.clone());
         pane.pending_line = Some(0);
-        pane.batch(b"first immediate\nsecond caf\xc3");
-        assert_eq!(pane.selected_oid(), Some("first"));
+        pane.batch(
+            format!("{first}\0\0>\0Author\0immediate\n{second}\0\0>\0Author\0caf").as_bytes(),
+        );
+        pane.batch(b"\xc3");
+        assert_eq!(pane.selected_oid(), Some(first.as_str()));
         pane.batch(b"\xa9\r");
-        pane.batch(b"\nthird \xff");
-        assert_eq!(pane.selected_oid(), Some("second"));
-        assert_eq!(pane.rows[1].text, "café");
+        pane.batch(format!("\n{third}\0\0>\0Author\0").as_bytes());
+        pane.batch(b"\xff");
+        assert_eq!(pane.selected_oid(), Some(second.as_str()));
+        assert!(pane.rows[1].text.ends_with("café"));
         pane.finish();
-        assert_eq!(pane.rows[2].text, "�");
-        assert_eq!(pane.selected_oid(), Some("second"));
+        assert!(pane.rows[2].text.ends_with("�"));
+        assert_eq!(pane.selected_oid(), Some(second.as_str()));
     }
 }

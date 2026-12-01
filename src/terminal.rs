@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod browser;
+mod history;
 mod view;
 
 use self::{
     browser::Browser,
     view::{forward, Pane},
 };
-use crate::{cli::Launch, git::Context};
+use crate::{cli::Launch, config::Config, git::Context};
 use nsh_platform_tui::{AppOptions, AppView, Root};
 use ratatui::{
     backend::CrosstermBackend,
@@ -124,6 +125,7 @@ fn require_foreground(fd: libc::c_int) -> io::Result<()> {
 }
 
 pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
+    let config = Config::load(&context)?;
     let path = controlling_tty()?;
     let tty = OpenOptions::new().read(true).write(true).open(&path)?;
     let fd = tty.as_raw_fd();
@@ -149,7 +151,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             let _ = (&*writer).write(&[0]);
         })
     };
-    let mut app = Browser::new(launch, context, wake)?;
+    let mut app = Browser::new(launch, context, wake, config)?;
 
     // Crossterm reads keyboard events from the controlling terminal.
     let input = OpenOptions::new()
