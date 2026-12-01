@@ -3,7 +3,8 @@ use crate::{
     config::Config,
     graph::{Graph, Mode},
 };
-use std::{ffi::OsString, os::unix::ffi::OsStrExt, sync::Arc};
+use ratatui::{style::Style, text::Span};
+use std::{borrow::Cow, ffi::OsString, os::unix::ffi::OsStrExt, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Order {
@@ -34,6 +35,12 @@ pub(super) struct HistoryOptions {
     pub ascii: bool,
     pub mailmap: bool,
     pub order: Order,
+    date: bool,
+    author_date: bool,
+    author: bool,
+    id: bool,
+    refs: bool,
+    utf8: bool,
 }
 
 impl Default for HistoryOptions {
@@ -43,6 +50,12 @@ impl Default for HistoryOptions {
             ascii: false,
             mailmap: true,
             order: Order::Auto,
+            date: true,
+            author_date: false,
+            author: true,
+            id: false,
+            refs: true,
+            utf8: false,
         }
     }
 }
@@ -52,6 +65,44 @@ impl HistoryOptions {
         let value = |name: &[u8]| config.value(name);
         let mut options = Self::default();
         options.ascii = value(b"line-graphics") == Some(b"ascii");
+        options.utf8 = match value(b"line-graphics") {
+            Some(b"utf-8" | b"utf8") => true,
+            Some(b"auto") => ["LC_ALL", "LC_CTYPE", "LANG"]
+                .into_iter()
+                .find_map(|key| std::env::var_os(key).filter(|locale| !locale.is_empty()))
+                .is_some_and(|locale| {
+                    let locale = locale.to_string_lossy();
+                    locale.contains("UTF") || locale.contains("utf")
+                }),
+            _ => false,
+        };
+        let column_value = |column: &[u8]| {
+            config.values(b"main-view").iter().find_map(|word| {
+                let mut parts = word.splitn(2, |&byte| byte == b':');
+                let name = parts.next().unwrap();
+                let settings = parts.next().unwrap_or_default();
+                (name == column).then_some(settings)
+            })
+        };
+        let column_option = |column, name: &[u8]| {
+            column_value(column)?
+                .split(|&byte| byte == b',')
+                .find_map(|option| option.strip_prefix(name))
+        };
+        let column_display = |column| column_value(column)?.split(|&b| b == b',').next();
+        let disabled =
+            |option: Option<&[u8]>| matches!(option, Some(b"no" | b"false" | b"off" | b"0"));
+        options.date = !disabled(column_display(b"date"));
+        options.author_date = matches!(
+            value(b"main-view-date-use-author").or_else(|| column_option(b"date", b"use-author=")),
+            Some(b"yes" | b"true" | b"1")
+        );
+        options.author = !disabled(column_display(b"author"));
+        options.id = matches!(column_display(b"id"), Some(b"" | b"yes" | b"true"));
+        options.refs = !disabled(
+            value(b"main-view-commit-title-refs")
+                .or_else(|| column_option(b"commit-title", b"refs=")),
+        );
         options.mailmap = !matches!(value(b"mailmap"), Some(b"no" | b"false" | b"off" | b"0"));
         options.order = match value(b"commit-order") {
             Some(b"default") => Order::Default,
@@ -86,6 +137,8 @@ impl HistoryOptions {
 pub(super) struct History {
     options: HistoryOptions,
     graph: Graph,
+    author_columns: Vec<(usize, usize)>,
+    author_width: usize,
 }
 
 impl History {
@@ -96,50 +149,132 @@ impl History {
     ) -> (Self, Vec<OsString>) {
         let (options, mut command, mut revisions, paths) = start(options, args, true);
         let author = if options.mailmap { "%aN" } else { "%an" };
+        let date = if options.author_date { "%ai" } else { "%ci" };
+        let refs = if options.refs { "%D" } else { "" };
         // stdin revisions use Git's own line protocol on the inherited pipe.
         if forward && !revisions.iter().any(|arg| arg == "--stdin") {
             revisions.push("--stdin".into());
         }
         // --parents makes Git rewrite parents when a pathspec simplifies history.
-        command.extend([
-            "--parents".into(),
-            format!("--format=%H%x00%P%x00%m%x00{author}%x00%s").into(),
-        ]);
+        command.push("--parents".into());
+        if options.refs {
+            command.push("--decorate=full".into());
+        }
+        command
+            .push(format!("--format=%H%x00%P%x00%m%x00{date}%x00{author}%x00{refs}%x00%s").into());
         command.append(&mut revisions);
         command.extend_from_slice(paths);
         (
             Self {
                 graph: Graph::new(options.graph),
                 options,
+                author_columns: Vec::new(),
+                author_width: 0,
             },
             command,
         )
     }
 
     pub(super) fn row(&mut self, line: &[u8]) -> Option<(Arc<str>, String)> {
-        let mut fields = line.splitn(5, |&byte| byte == 0);
+        let mut fields = line.splitn(7, |&byte| byte == 0);
         let oid = oid(fields.next()?)?;
         let parents = fields.next()?;
         let mark = fields.next()?;
+        let date = String::from_utf8_lossy(fields.next()?);
         let author = String::from_utf8_lossy(fields.next()?);
+        let refs = String::from_utf8_lossy(fields.next()?);
         let subject = String::from_utf8_lossy(fields.next()?);
-        let graph = if self.options.graph == Mode::Off {
-            String::new()
-        } else {
+        let mut text =
+            String::with_capacity(date.len() + author.len() + refs.len() + subject.len() + 8);
+        if self.options.id {
+            text.push_str(&oid[..7]);
+            text.push(' ');
+        }
+        if self.options.date {
+            // Git's ISO form carries the original offset. Tig's default column omits seconds.
+            if let (Some(minutes), Some(zone)) = (date.get(..16), date.get(19..)) {
+                text.push_str(minutes);
+                text.push_str(zone);
+                text.push(' ');
+            }
+        }
+        if self.options.author {
+            text.push_str(&author);
+            let width = Span::raw(author.as_ref()).width();
+            self.author_width = self.author_width.max(width);
+            self.author_columns.push((text.len(), width));
+            text.push(' ');
+        }
+        if self.options.graph != Mode::Off {
             let parents: Vec<_> = parents
                 .split(|&byte| byte == b' ')
                 .filter(|p| !p.is_empty())
                 .collect();
-            self.graph
-                .render(oid.as_bytes(), &parents, mark == b"-", self.options.ascii)
-        };
-        let text = if graph.is_empty() {
-            format!("{author} {subject}")
-        } else {
-            format!("{author} {graph} {subject}")
-        };
+            let graph =
+                self.graph
+                    .render(oid.as_bytes(), &parents, mark == b"-", self.options.ascii);
+            if !self.options.ascii && !self.options.utf8 {
+                text.extend(graph.chars().map(|ch| match ch {
+                    '∙' | '◯' => 'o',
+                    '◎' => 'I',
+                    '●' => 'M',
+                    '╭' => '┌',
+                    '╮' => '┐',
+                    '╯' => '┘',
+                    _ => ch,
+                }));
+            } else {
+                text.push_str(&graph);
+            }
+            text.push(' ');
+        }
+        if self.options.refs {
+            for reference in refs.split(", ") {
+                let reference = reference.strip_prefix("HEAD -> ").unwrap_or(reference);
+                let (name, delimiters) = if let Some(branch) = reference.strip_prefix("refs/heads/")
+                {
+                    (branch, ('[', ']'))
+                } else if let Some(remote) = reference.strip_prefix("refs/remotes/") {
+                    (remote, ('{', '}'))
+                } else if let Some(tag) = reference.strip_prefix("tag: refs/tags/") {
+                    (tag, ('<', '>'))
+                } else if reference == "HEAD" {
+                    (reference, ('[', ']'))
+                } else {
+                    continue;
+                };
+                text.push(delimiters.0);
+                text.push_str(name);
+                text.push(delimiters.1);
+                text.push(' ');
+            }
+        }
+        text.push_str(&subject);
         Some((oid, text))
     }
+
+    pub(super) fn display<'a>(&self, index: usize, text: &'a str) -> Cow<'a, str> {
+        if let Some(&(end, width)) = self.author_columns.get(index)
+            && width < self.author_width
+        {
+            let (prefix, suffix) = text.split_at(end);
+            let padding = self.author_width - width;
+            Cow::Owned(format!("{prefix}{:padding$}{suffix}", ""))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+}
+
+pub(super) fn truncate(text: &str, width: usize) -> String {
+    let span = Span::raw(text);
+    let mut remaining = width;
+    span.styled_graphemes(Style::default())
+        .map_while(|grapheme| {
+            remaining = remaining.checked_sub(Span::raw(grapheme.symbol).width())?;
+            Some(grapheme.symbol)
+        })
+        .collect()
 }
 
 pub(super) fn log_command(options: HistoryOptions, args: &[OsString]) -> Vec<OsString> {
@@ -244,6 +379,30 @@ mod tests {
         assert_eq!(history.options.graph, Mode::Off);
         assert!(args.iter().any(|arg| arg == "--reverse"));
         assert_eq!(&args[args.len() - 2..], ["--".into(), path]);
+    }
+
+    #[test]
+    fn history_columns_keep_ref_names_dates_and_display_widths() {
+        let (mut history, _) = History::command(HistoryOptions::default(), &[], false);
+        let oid = "a".repeat(40);
+        let fields = |author: &str, refs: &str| {
+            format!("{oid}\0{oid}\0>\02010-04-07 05:37:40 -0500\0{author}\0{refs}\0Subject")
+        };
+        let (_, first) = history
+            .row(
+                fields(
+                    "作者",
+                    "HEAD -> refs/heads/master, refs/remotes/origin/HEAD, tag: refs/tags/v1.0",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        history.row(fields("Author", "").as_bytes()).unwrap();
+        assert_eq!(
+            history.display(0, &first),
+            "2010-04-07 05:37 -0500 作者   o [master] {origin/HEAD} <v1.0> Subject"
+        );
+        assert_eq!(truncate("作者 a", 4), "作者");
     }
 
     #[test]

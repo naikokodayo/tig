@@ -23,3 +23,11 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 - 固定 C 在 `commit-order-edge-case`、`graph-argument`、`mailmap` 和 `filter-args` 原脚本上通过 11 条断言。Rust 生产入口的真实 PTY 语义检查对照这些夹具，覆盖同一合并历史的默认拓扑、日期与逆序、V1/V2、引用排除、`--no-merges`、路径过滤、`--follow`、映射及原始作者、选择后打开或更新 diff，以及 log 行与提交的对应关系。原主历史屏幕断言还要求 C 栏布局、标题、日期及引用装饰，保留给 K02。
 - 用有提交的原夹具运行 `tig HEAD -- does-not-exist`，确认底层 Git 成功且输出为空。C 和 Rust 都在真实 PTY 自动退出 1，打印 `tig: No revisions match the given arguments.`，退出前后的 termios 完全一致。Git shim 另测延迟后的成功结果、首批前取消、当前视图刷新为空及 Git 非零诊断。
 - 用 C02 的原 PTY 驱动复跑分栏、刷新、详情切换、取消及信号恢复。十万提交以 P04 同一 C 基线、夹具及 `large-history` 动作串行配对三组，C 和 Rust 的尾跳、退出及 termios 恢复都通过。实验与并行 Rust 构建重叠，首屏 C 为 1.78–3.69 秒，Rust 为 2.26–2.89 秒。这组诊断无法确认 P04 的冻结耗时预算；正式发布前需在空闲机器重跑。
+
+## C03 合入后的主历史列补验
+
+从 `5bbefa17844a8c382544bf863b8e2e3bc51251d3` 补齐默认主历史列。Git 在现有有界流中提供日期和引用，显示采用提交者时间及原时区偏移，`use-author=yes` 切换到作者时间。作者列随已载入的显示宽度对齐，分栏导出按终端单元格截断。当前分支、远程分支、标签和分离的 HEAD 分别使用 C 的默认定界符。搜索可命中默认列中的日期、作者及引用，所选提交仍用完整 OID 联动，NSH 以光标样式标记选中行。
+
+- macOS arm64 上按上节命令构建，通过 13 条 Rust 单测。固定 C 与 Rust 在独立 `PATH` 中以原脚本复跑 `script/comment-test` 和 `main/search-test`。双方均通过全部 9 条原断言，生成的 9 份屏幕文件逐字节相同。
+- Rust 图工具再次通过原有 23 条图断言。ASan 专属用例由原框架跳过。
+- 原 PTY 驱动的 `small` 和 `large-history` 均通过，后者显示首条并完整尾跳至第 100,000 条。另用 Git shim 写出首条后延迟关闭管道，验证首行在 Git 仍运行时已绘制，退出时回收进程。该轮只用于功能 smoke，发布性能门仍按 P04 的正式口径复跑。

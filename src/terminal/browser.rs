@@ -301,8 +301,11 @@ impl PaneState {
 
     fn display_row(&self, i: usize) -> String {
         let row = &self.rows[i];
+        if let Some(history) = &self.history {
+            return clean(&history.display(i, &row.text), self.tab_size);
+        }
         match &row.oid {
-            Some(oid) if self.format != Format::Log => {
+            Some(oid) if self.format == Format::Raw => {
                 let marker = if i == self.position { '>' } else { ' ' };
                 format!(
                     "{marker} {} {}",
@@ -1064,12 +1067,13 @@ mod tests {
         pane.pending_oid = Some(second.clone());
         pane.pending_line = Some(0);
         pane.batch(
-            format!("{first}\0\0>\0Author\0immediate\n{second}\0\0>\0Author\0caf").as_bytes(),
+            format!("{first}\0\0>\0\0Author\0\0immediate\n{second}\0\0>\0\0Author\0\0caf")
+                .as_bytes(),
         );
         pane.batch(b"\xc3");
         assert_eq!(pane.selected_oid(), Some(first.as_str()));
         pane.batch(b"\xa9\r");
-        pane.batch(format!("\n{third}\0\0>\0Author\0").as_bytes());
+        pane.batch(format!("\n{third}\0\0>\0\0Author\0\0").as_bytes());
         pane.batch(b"\xff");
         assert_eq!(pane.selected_oid(), Some(second.as_str()));
         assert!(pane.rows[1].text.ends_with("café"));

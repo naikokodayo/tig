@@ -179,6 +179,7 @@ impl Run {
             [
                 "Cargo.toml",
                 "src/main.rs",
+                "src/c03.rs",
                 "src/bin/p01-run.rs",
                 "src/summary.rs",
             ]

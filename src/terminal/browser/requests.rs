@@ -777,7 +777,7 @@ impl Browser {
                 pane.configure_display(&self.config);
                 let width = usize::from(areas[i].width);
                 pane.align_viewport(width, height);
-                if matches!(pane.format, Format::History | Format::Raw) {
+                if pane.format == Format::Raw {
                     panes[i].extend(
                         pane.rows
                             .iter()
@@ -826,22 +826,38 @@ impl Browser {
                 panes[i].push(format!("{title:<width$}{percent}"));
             }
         }
-        let truncate =
-            |line: &str, width: u16| line.chars().take(usize::from(width)).collect::<String>();
+        let is_history = |index: usize| {
+            self.panes[index]
+                .as_ref()
+                .is_some_and(|pane| pane.history.is_some())
+        };
+        let truncate = |index: usize, line: &str, width: u16| {
+            if is_history(index) {
+                super::history::truncate(line, usize::from(width))
+            } else {
+                line.chars().take(usize::from(width)).collect::<String>()
+            }
+        };
         if areas[1].x > areas[0].x {
             for (left, right) in panes[0].iter().zip(&panes[1]) {
-                let width = usize::from(areas[0].width);
+                let left = truncate(0, left, areas[0].width);
+                let width = if is_history(0) {
+                    ratatui::text::Span::raw(left.as_str()).width()
+                } else {
+                    left.chars().count()
+                };
+                let padding = usize::from(areas[0].width).saturating_sub(width);
                 writeln!(
                     out,
-                    "{:<width$}|{}",
-                    truncate(left, areas[0].width),
-                    truncate(right, areas[1].width.saturating_sub(1)).trim_end()
+                    "{left}{:padding$}|{}",
+                    "",
+                    truncate(1, right, areas[1].width.saturating_sub(1)).trim_end()
                 )?;
             }
         } else {
-            for (pane, area) in panes.iter().zip(areas) {
+            for (index, (pane, area)) in panes.iter().zip(areas).enumerate() {
                 for line in pane {
-                    writeln!(out, "{}", truncate(line, area.width).trim_end())?;
+                    writeln!(out, "{}", truncate(index, line, area.width).trim_end())?;
                 }
             }
         }
