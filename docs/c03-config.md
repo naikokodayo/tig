@@ -60,3 +60,15 @@ macOS 26.6（25G5057c）、Apple Git 2.50.1、Rust 1.97.0。锁定 release 产�
 `tig-pty-baseline --c03` 创建隔离 Git 仓库和 HOME，复用 P01 的 PTY 会话和五秒 C03 超时。11 个会话保留原 smoke 的所有断言，每个会话另核对 termios 恢复，并在结果目录保留输入脚本和原始 PTY 字节。
 
 在 macOS arm64 上通过 11 个 C03 会话、12 个生产单测和 5 个驱动单测。使用冻结夹具、tigrc 和原 P01 场景名复跑 small、merge、history、diff、pipe、raw、rev、resize，固定 C 和 Rust 候选各通过 8/8。锁定离线 release 构建通过，日志和原始结果位于本机 `/tmp/tig-c03-rust.EgIe6E`。
+
+## K02 配置差分复验
+
+在 `bb2d8b2b77e0750ad88423f9ffac02802c8eadc1` 上开发，冻结上游为 `d0e095978f15f90f273cb3dc7c496d65d290afe6`。配置加载保留系统、用户、环境和 Git 的既有顺序。续行按物理终止行报错，`source -q` 只抑制文件缺失，普通 `source` 以及语法错误保留文件、行号和汇总诊断。只有 argv 列表可以用 `+=`，仍逐个保留参数字节。单列和整视图设置按写入顺序生效，整视图重设会清除旧列覆盖。
+
+沿用前面的冻结 Makefile 命令，追加 `test/tigrc/append-option-test`、`test/tigrc/compat-error-test`、`test/tigrc/parse-test`、`test/tigrc/source-test`、`test/tigrc/view-column-test`、`test/tigrc/width-test` 和 `test/tigrc/truncation-test`。移除本轮未涉及的五个目标 `comment-test`、`search-test`、`save-option-test`、`xdg-config-home-test` 与 `exec-test`。
+
+- `append-option` 2/2、`compat-error` 1/1、`parse` 2/2、`source` 10/10。既有六个脚本仍通过 25 条原始断言，Rust C03 的 11 个 PTY 会话及 24 个生产单测均通过。
+- `view-column` 的原始 stderr 断言通过，画面仍缺主历史的自定义日期、作者简称及宽度、提交者邮箱用户名和行号。图与引用显示已读取同一列选项状态。最小后续接点是 `HistoryOptions`、`History::row/display` 与 `PaneState::display_row` 的历史分支。
+- `width` 为 27/54，`truncation` 为 7/14，两者通过的均为原 stderr 断言。配置单测覆盖列宽、百分比最大宽度、空或超宽分隔符的回退和 Unicode 分隔符。后续由各视图消费 `Config::column`，主历史接入 `History::display`，tree/grep 接入 `display_path_row`，refs 接入 `References::rows`。列级截断需要在各列拼接前应用分隔符，当前整行导出裁剪无法替代这一步。
+
+锁定 arm64 release 构建通过，本轮原始结果位于本机 `/tmp/tig-c03-syntax.UkzW2H`。

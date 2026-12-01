@@ -76,36 +76,20 @@ impl HistoryOptions {
                 }),
             _ => false,
         };
-        let column_value = |column: &[u8]| {
-            config.values(b"main-view").iter().find_map(|word| {
-                let mut parts = word.splitn(2, |&byte| byte == b':');
-                let name = parts.next().unwrap();
-                let settings = parts.next().unwrap_or_default();
-                (name == column).then_some(settings)
-            })
-        };
-        let column_option = |column, name: &[u8]| {
-            column_value(column)?
-                .split(|&byte| byte == b',')
-                .find_map(|option| option.strip_prefix(name))
-        };
-        let column_display = |column| column_value(column)?.split(|&b| b == b',').next();
+        let column = |name, property| config.column(b"main-view", name, property);
         let disabled =
             |option: Option<&[u8]>| matches!(option, Some(b"no" | b"false" | b"off" | b"0"));
-        options.date = !disabled(column_display(b"date"));
+        options.date = !disabled(column(b"date", b"display"));
         options.author_date = matches!(
-            value(b"main-view-date-use-author").or_else(|| column_option(b"date", b"use-author=")),
+            column(b"date", b"use-author"),
             Some(b"yes" | b"true" | b"1")
         );
-        options.author = !disabled(column_display(b"author"));
+        options.author = !disabled(column(b"author", b"display"));
         options.id = matches!(
-            value(b"main-view-id").or_else(|| column_display(b"id")),
+            column(b"id", b"display"),
             Some(b"" | b"yes" | b"true" | b"1")
         );
-        options.refs = !disabled(
-            value(b"main-view-commit-title-refs")
-                .or_else(|| column_option(b"commit-title", b"refs=")),
-        );
+        options.refs = !disabled(column(b"commit-title", b"refs"));
         options.mailmap = !matches!(value(b"mailmap"), Some(b"no" | b"false" | b"off" | b"0"));
         options.order = match value(b"commit-order") {
             Some(b"default") => Order::Default,
@@ -115,18 +99,7 @@ impl HistoryOptions {
             Some(b"reverse") => Order::Reverse,
             _ => Order::Auto,
         };
-        if let Some(graph) = value(b"main-view-commit-title-graph").or_else(|| {
-            config
-                .values(b"main-view")
-                .iter()
-                .find_map(|column| column.strip_prefix(b"commit-title:"))?
-                .split(|&byte| byte == b',')
-                .find_map(|option| {
-                    option
-                        .strip_prefix(b"graph=")
-                        .or_else(|| (option == b"graph").then_some(b"v2"))
-                })
-        }) {
+        if let Some(graph) = column(b"commit-title", b"graph") {
             options.graph = match graph {
                 b"v1" => Mode::V1,
                 b"no" | b"false" | b"off" | b"0" => Mode::Off,

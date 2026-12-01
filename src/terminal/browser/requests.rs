@@ -380,7 +380,10 @@ impl Browser {
                 return Ok(false);
             }
             b"set" | b"bind" | b"color" => {
-                if self.config.set(&mut args.to_vec()) {
+                let mut setting = args.to_vec();
+                if let Err(error) = self.config.set_checked(&mut setting) {
+                    self.report(Some(error));
+                } else {
                     if name == b"bind" && self.help.is_some() {
                         self.refresh_help();
                     }
@@ -389,8 +392,6 @@ impl Browser {
                     {
                         self.refresh_for_setting(option)?;
                     }
-                } else {
-                    self.report(Some("Invalid configuration command".into()));
                 }
                 return Ok(false);
             }
