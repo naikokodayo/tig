@@ -1125,9 +1125,7 @@ impl Browser {
                 && !areas[i].is_empty()
             {
                 let height = usize::from(areas[i].height.saturating_sub(1));
-                let separator =
-                    u16::from(pane.label == "diff" && i == 1 && areas[1].x > areas[0].x);
-                let width = usize::from(areas[i].width.saturating_sub(separator));
+                let width = usize::from(areas[i].width);
                 pane.configure_display(&self.config, width);
                 pane.align_viewport(width, height);
                 panes[i].extend(pane.visible_rows(width, height).map(|(_, text)| text));
@@ -1213,7 +1211,7 @@ impl Browser {
                 panes[i].push(format!("{title}{:padding$}{percent}", ""));
             }
         }
-        if areas[1].x > areas[0].x {
+        if !areas[0].is_empty() && !areas[1].is_empty() && areas[1].x > areas[0].right() {
             for (left, right) in panes[0].iter().zip(&panes[1]) {
                 let left = cells::truncate(left, usize::from(areas[0].width));
                 let padding = usize::from(areas[0].width) - cells::width(left);
@@ -1221,25 +1219,14 @@ impl Browser {
                     out,
                     "{left}{:padding$}|{}",
                     "",
-                    cells::truncate(right, usize::from(areas[1].width.saturating_sub(1)))
-                        .trim_end()
+                    cells::truncate(right, usize::from(areas[1].width)).trim_end()
                 )?;
             }
         } else {
-            for (index, (pane, area)) in panes.iter().zip(areas).enumerate() {
+            for (pane, area) in panes.iter().zip(areas) {
                 for line in pane {
-                    let line = cells::truncate(line, usize::from(area.width));
-                    let trimmed = line.trim_end();
-                    let text = if trimmed.is_empty()
-                        && self.panes[index]
-                            .as_ref()
-                            .is_some_and(|pane| pane.label == "help")
-                    {
-                        " "
-                    } else {
-                        trimmed
-                    };
-                    writeln!(out, "{text}")?;
+                    let line = cells::truncate(line, usize::from(area.width)).trim_end();
+                    writeln!(out, "{}", if line.is_empty() { " " } else { line })?;
                 }
             }
         }
