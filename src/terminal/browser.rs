@@ -79,6 +79,7 @@ struct PaneState {
     partial: Vec<u8>,
     patch: Patch,
     diff_revision: Option<String>,
+    blame_diff_path: Option<(std::path::PathBuf, OsString)>,
     pending_patch_line: Option<(OsString, usize, usize)>,
     blob_path: Option<OsString>,
     blob_origin: Option<(Option<String>, OsString)>,
@@ -119,6 +120,7 @@ impl PaneState {
             partial: Vec::new(),
             patch: Patch::default(),
             diff_revision: None,
+            blame_diff_path: None,
             pending_patch_line: None,
             blob_path: None,
             blob_origin: None,
@@ -444,7 +446,14 @@ impl PaneState {
     }
 
     fn align_viewport(&mut self, width: usize, visible: usize) {
-        if self.center_diff_selection && visible > 0 && self.pending_line.is_none() {
+        if self.pending_line.is_some() && (self.paths.is_some() || self.center_selection) {
+            return;
+        }
+        if self.center_diff_selection
+            && visible > 0
+            && self.pending_line.is_none()
+            && self.pending_patch_line.is_none()
+        {
             self.center_diff_selection = false;
             self.center_on_diff_selection(visible);
         }
@@ -1052,6 +1061,13 @@ impl Browser {
             }
             if pane.format == Format::Diff {
                 pane.source = reference_diff.unwrap_or_else(|| {
+                    if let Some(((root, path), revision)) = pane
+                        .blame_diff_path
+                        .as_ref()
+                        .zip(pane.diff_revision.as_deref())
+                    {
+                        return Self::blame_diff_source(&self.config, revision, root, path, width);
+                    }
                     Self::diff_source(
                         &self.config,
                         pane.diff_revision.as_deref(),

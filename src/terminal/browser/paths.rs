@@ -47,7 +47,11 @@ pub(super) struct View {
     path: OsString,
     ancestors: Vec<BlameLocation>,
     tree_positions: Vec<usize>,
-    tree_notes: Vec<Option<(String, String)>>,
+    tree_notes: Vec<Option<tree::Note>>,
+    tree_numbers: Vec<usize>,
+    tree_sort: usize,
+    tree_reverse: bool,
+    quote_high: bool,
     tree_loader: Option<tree::Notes>,
     tree_author_width: usize,
     tree_size_width: usize,
@@ -57,6 +61,10 @@ pub(super) struct View {
     root: OsString,
     options: Vec<OsString>,
     author_width: usize,
+    blame_path_width: usize,
+    blame_columns: Vec<Vec<u8>>,
+    blame_column: usize,
+    blame_separator: char,
     author_date: bool,
 }
 
@@ -73,6 +81,10 @@ impl View {
             ancestors: Vec::new(),
             tree_positions: Vec::new(),
             tree_notes: Vec::new(),
+            tree_numbers: Vec::new(),
+            tree_sort: 0,
+            tree_reverse: false,
+            quote_high: true,
             tree_loader: None,
             tree_author_width: 0,
             tree_size_width: 0,
@@ -82,6 +94,10 @@ impl View {
             root: OsString::new(),
             options: Vec::new(),
             author_width: 0,
+            blame_path_width: 0,
+            blame_columns: Vec::new(),
+            blame_column: 0,
+            blame_separator: '|',
             author_date: false,
         }
     }
@@ -224,7 +240,7 @@ impl PaneState {
                 let size_width = view.tree_size_width;
                 let note = view.tree_notes.get(i).and_then(Option::as_ref);
                 let (author, date) =
-                    note.map_or(("", ""), |(author, date)| (author.as_str(), date.as_str()));
+                    note.map_or(("", ""), |note| (note.author.as_str(), note.date.as_str()));
                 let padding = view
                     .tree_author_width
                     .saturating_sub(unicode_width::UnicodeWidthStr::width(author));
@@ -251,17 +267,45 @@ impl PaneState {
         }
         if self.format == Format::Blame {
             let mut fields = row.splitn(4, '\0');
+            let view = self.paths.as_ref().unwrap();
             if let (Some(oid), Some(author), Some(date), Some(content)) =
                 (fields.next(), fields.next(), fields.next(), fields.next())
             {
-                let width = self.paths.as_ref().unwrap().author_width;
-                let padding = width.saturating_sub(unicode_width::UnicodeWidthStr::width(author));
-                let line = i + 1;
-                return format!(
-                    "{oid} {author}{:padding$} {date} {line:>3}| {}",
-                    "",
-                    clean(content, self.tab_size)
-                );
+                let entry = view.entries[i].as_ref().unwrap();
+                let mut out = String::new();
+                for column in &view.blame_columns {
+                    let mut fields = column.splitn(2, |&byte| byte == b':');
+                    let name = fields.next().unwrap();
+                    let value = fields
+                        .next()
+                        .unwrap_or_default()
+                        .split(|&byte| byte == b',')
+                        .next();
+                    if value == Some(b"no") {
+                        continue;
+                    }
+                    match name {
+                        b"id" => out.push_str(&format!("{oid} ")),
+                        b"file-name" if view.blame_path_width > 0 || value == Some(b"yes") => {
+                            let path = entry.path.to_string_lossy();
+                            let padding = view.blame_path_width.saturating_sub(cells::width(&path));
+                            out.push_str(&format!("{path}{:padding$} ", ""));
+                        }
+                        b"author" => {
+                            let padding = view.author_width.saturating_sub(cells::width(author));
+                            out.push_str(&format!("{author}{:padding$} ", ""));
+                        }
+                        b"date" => out.push_str(&format!("{date} ")),
+                        b"line-number" => {
+                            let divider = view.blame_separator;
+                            out.push_str(&format!("{:>3}{divider} ", i + 1));
+                        }
+                        b"text" => out.push_str(&clean(content, self.tab_size)),
+                        _ => {}
+                    }
+                }
+                let out = out.trim_end();
+                return out[cells::truncate(out, view.blame_column).len()..].into();
             }
         }
         clean(row, self.tab_size)
@@ -271,7 +315,7 @@ impl PaneState {
         let view = self.paths.as_ref()?;
         let header_rows = 1 + usize::from(!view.path.is_empty());
         Some((
-            self.position.saturating_add(1).saturating_sub(header_rows),
+            view.tree_numbers.get(self.position).copied().unwrap_or(0),
             self.rows.len().saturating_sub(header_rows),
         ))
     }
@@ -288,7 +332,7 @@ impl PaneState {
             .tree_notes
             .iter()
             .flatten()
-            .map(|(author, _)| unicode_width::UnicodeWidthStr::width(author.as_str()))
+            .map(|note| cells::width(&note.author))
             .max()
             .unwrap_or(0);
         if complete {
@@ -317,11 +361,15 @@ impl PaneState {
             return None;
         }
         view.tree_notes.resize(self.rows.len(), None);
-        view.tree_loader = Some(tree::Notes::start(&view.entries));
+        view.tree_loader = Some(tree::Notes::start(
+            &view.entries,
+            view.path.as_bytes().len(),
+            view.quote_high,
+        ));
         let format = if config.enabled(b"tree-view-date-use-author", false) {
-            "--format=%x00A%aN%x00%ai"
+            "--format=%x00A%aN%x00%cN%x00%at %ai"
         } else {
-            "--format=%x00A%aN%x00%ci"
+            "--format=%x00A%aN%x00%cN%x00%ct %ci"
         };
         let paths = if view.path.is_empty() {
             None
@@ -357,6 +405,7 @@ impl PaneState {
         let view = self.paths.as_mut().unwrap();
         view.entries.clear();
         view.author_width = 0;
+        view.blame_path_width = 0;
         match self.format {
             Format::Tree => self.read_tree(&data),
             Format::Grep => self.read_grep(&data),
@@ -468,7 +517,9 @@ impl PaneState {
             let size = if size == "-" { "" } else { size };
             let view = self.paths.as_mut().unwrap();
             view.tree_size_width = view.tree_size_width.max(size.len());
-            let text = format!("{permissions}\0{size}\0{}", String::from_utf8_lossy(record));
+            let prefix = directory.as_bytes().len() + usize::from(!directory.is_empty());
+            let (name, _) = tree::display_name(&path, prefix, view.quote_high);
+            let text = format!("{permissions}\0{size}\0{name}");
             entries.push((
                 record,
                 text,
@@ -485,6 +536,10 @@ impl PaneState {
         for (_, text, entry) in entries {
             add(self, text, Some(entry));
         }
+        let header = 1 + usize::from(!directory.is_empty());
+        self.paths.as_mut().unwrap().tree_numbers = (0..self.rows.len())
+            .map(|index| index.saturating_add(1).saturating_sub(header))
+            .collect();
         if self.pending_line.is_none() && self.rows.len() > 1 {
             self.pending_line = Some(1);
         }
@@ -492,6 +547,8 @@ impl PaneState {
 
     fn read_blame(&mut self, data: &[u8]) {
         let mut lines = data.split(|&byte| byte == b'\n');
+        let mut rename = false;
+        let mut path_width = 0;
         while let Some(header) = lines.next() {
             let mut fields = header.split(|&byte| byte == b' ');
             let Some(oid) = fields
@@ -511,6 +568,8 @@ impl PaneState {
             for metadata in lines.by_ref() {
                 if let Some(content) = metadata.strip_prefix(b"\t") {
                     let view = self.paths.as_mut().unwrap();
+                    rename |= path != view.path;
+                    path_width = path_width.max(cells::width(&path.to_string_lossy()));
                     let date = if view.author_date {
                         blame_date(time, zone)
                     } else {
@@ -561,6 +620,15 @@ impl PaneState {
                     commit_zone = value;
                 }
             }
+        }
+        let view = self.paths.as_mut().unwrap();
+        if rename
+            || view
+                .blame_columns
+                .iter()
+                .any(|column| column.starts_with(b"file-name:yes"))
+        {
+            view.blame_path_width = path_width;
         }
     }
 }
@@ -728,6 +796,26 @@ impl Browser {
     pub(super) fn setup_path_view(&self, pane: &mut PaneState, args: &[OsString]) {
         let Some(view) = &mut pane.paths else { return };
         view.author_date = self.config.enabled(b"blame-view-date-use-author", false);
+        let columns = self.config.values(b"blame-view");
+        view.blame_columns = if columns.is_empty() {
+            [
+                "id",
+                "file-name:auto",
+                "author",
+                "date",
+                "line-number",
+                "text",
+            ]
+            .map(|column| column.as_bytes().to_vec())
+            .into()
+        } else {
+            columns.to_vec()
+        };
+        view.blame_separator = match self.config.value(b"line-graphics") {
+            Some(b"ascii") => '|',
+            Some(b"utf-8" | b"utf8") => '│',
+            _ => 'x',
+        };
         if pane.format == Format::Grep {
             view.grouped = self
                 .config
@@ -800,6 +888,11 @@ impl Browser {
             .strip_prefix(&root)
             .unwrap_or(Path::new(""));
         let mut view = View::new(Some(revision.clone()), prefix.as_os_str().into());
+        view.quote_high = !self
+            .context
+            .command(["config", "--type=bool", "--get", "core.quotePath"], false)
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout == b"false\n");
         view.root = root.into_os_string();
         let source = tree_source(
             &view.root,
@@ -897,8 +990,8 @@ impl Browser {
         let mut pane = PaneState::new("blame", Format::Blame, source);
         let mut view = View::new(rev, path);
         view.root = root.into_os_string();
-        view.author_date = self.config.enabled(b"blame-view-date-use-author", false);
         pane.paths = Some(view);
+        self.setup_path_view(&mut pane, &[]);
         pane.pending_line = Some(line);
         let pane = self.start_path(pane)?;
         self.path_slot(pane);
@@ -1023,6 +1116,32 @@ impl Browser {
     ) -> io::Result<Option<bool>> {
         let pane = self.panes[self.focus].as_ref().unwrap();
         match name {
+            b"scroll-left" | b"scroll-right" | b"scroll-first-col"
+                if pane.format == Format::Blame =>
+            {
+                let width = usize::from(self.areas(self.viewport)[self.focus].width);
+                let value = self
+                    .config
+                    .value(b"horizontal-scroll")
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                    .unwrap_or("50%");
+                let step = if let Some(percent) = value.strip_suffix('%') {
+                    width.saturating_mul(percent.parse::<usize>().unwrap_or(50)) / 100
+                } else {
+                    value.parse::<usize>().unwrap_or(width / 2)
+                };
+                let view = self.panes[self.focus]
+                    .as_mut()
+                    .unwrap()
+                    .paths
+                    .as_mut()
+                    .unwrap();
+                view.blame_column = match name {
+                    b"scroll-right" => view.blame_column.saturating_add(step),
+                    b"scroll-left" => view.blame_column.saturating_sub(step),
+                    _ => 0,
+                };
+            }
             b"view-tree" => self.open_tree()?,
             b"view-grep" if !args.is_empty() => self.open_grep(args.to_vec())?,
             b"view-grep" => {
@@ -1049,6 +1168,17 @@ impl Browser {
                     self.trace_blame(&oid, &path, line)?;
                 } else if let Some((revision, path)) = pane.blob_origin.clone() {
                     self.open_blame(revision, path, pane.position)?;
+                } else if pane.format == Format::Diff
+                    && self.panes[0]
+                        .as_ref()
+                        .is_some_and(|parent| parent.label == "stash")
+                    && let Some(rev) = &pane.diff_revision
+                    && let Some((path, old, line)) = pane.patch.line_location(pane.position)
+                    && pane.patch.jump(pane.position).is_none()
+                {
+                    let rev = if old { format!("{rev}^1") } else { rev.clone() };
+                    let path = path.clone();
+                    self.trace_blame(&rev, &path, line)?;
                 } else {
                     self.report(Some("No file chosen, press t to open tree view".into()));
                 }
@@ -1123,11 +1253,15 @@ impl Browser {
                 } else {
                     self.viewport.width
                 };
-                let source = Self::diff_source(&self.config, Some(&oid), &[], false, width);
+                let root = self.root()?;
+                let source = Self::blame_diff_source(&self.config, &oid, &root, &entry.path, width);
                 let mut detail = PaneState::new("diff", Format::Diff, source);
+                detail.blame_diff_path = Some((root, entry.path.clone()));
                 detail.diff_revision = Some(oid);
                 // Blame stores a zero-based source line; patch hunk coordinates are one-based.
-                detail.pending_patch_line = Some((entry.path, entry.line.saturating_add(1), 0));
+                detail.pending_patch_line =
+                    Some((entry.path, entry.line.saturating_add(1), usize::MAX));
+                detail.center_diff_selection = true;
                 let detail = self.start_path(detail)?;
                 self.open_path_child(detail);
             }
@@ -1136,6 +1270,24 @@ impl Browser {
             }
         }
         Ok(true)
+    }
+
+    pub(super) fn blame_diff_source(
+        config: &Config,
+        oid: &str,
+        root: &Path,
+        path: &OsStr,
+        width: u16,
+    ) -> Source {
+        let mut source = Self::diff_source(config, Some(oid), &[], false, width);
+        if let Source::Git { args, .. } = &mut source {
+            args.splice(..0, ["-C".into(), root.as_os_str().into()]);
+            if config.enabled(b"file-filter", true) {
+                args.insert(0, "--literal-pathspecs".into());
+                args.push(path.to_owned());
+            }
+        }
+        source
     }
 
     fn open_path_child(&mut self, pane: PaneState) {

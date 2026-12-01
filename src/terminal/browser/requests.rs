@@ -201,6 +201,10 @@ impl Browser {
                 }
                 KeyCode::Char('q')
             }
+            b"scroll-left" | b"scroll-right" | b"scroll-first-col" => {
+                self.path_request(name, &args[1..])?;
+                return Ok(false);
+            }
             b"quit" => return Ok(true),
             b"view-help" => {
                 self.open_help();
@@ -277,8 +281,17 @@ impl Browser {
                     self.close_help();
                 }
                 if self.panes[self.focus].as_ref().unwrap().format != Format::Blob {
+                    let from_tree = self.panes[self.focus].as_ref().unwrap().format == Format::Tree
+                        && self.file_selection().is_some();
                     if !self.selected_path_blob()? {
                         self.selected_blob()?;
+                    } else if from_tree
+                        && self.panes[1]
+                            .as_ref()
+                            .is_some_and(|pane| pane.format == Format::Blob)
+                    {
+                        self.focus = 1;
+                        self.zoom = true;
                     }
                 }
                 return Ok(false);
@@ -381,6 +394,14 @@ impl Browser {
             }
             b"toggle" => {
                 if let Some(option) = args.get(1) {
+                    let pane = self.panes[self.focus].as_mut().unwrap();
+                    if pane.format == Format::Tree
+                        && !pane.loading()
+                        && matches!(option.as_slice(), b"sort-field" | b"sort-order")
+                    {
+                        pane.sort_tree(option == b"sort-field");
+                        return Ok(false);
+                    }
                     let (key, value) = if option == b"line-number" {
                         let pane = self.panes[self.focus].as_mut().unwrap();
                         pane.configure_display(&self.config);
@@ -490,6 +511,7 @@ impl Browser {
                 b"file-filter" | b"status-show-untracked-files" | b"status-show-untracked-dirs"
             )
             || pane.label == "stage" && matches!(option, b"diff-context" | b"diff-options")
+            || pane.blame_diff_path.is_some() && option == b"file-filter"
             || pane.format == Format::Diff
                 && matches!(pane.source, Source::Git { stdin: false, .. })
                 && matches!(option, b"diff-context" | b"diff-options" | b"mailmap")
