@@ -1,0 +1,16 @@
+scenario	first_us	response_us	total_us	exit	signal	killed	termios_restored	tty_bytes	passed	cursor_visible	driver_exit
+small	27423	17357	56017	0		false	true	1142	true	true	0
+merge	27365		38494	0		false	true	256	true	true	0
+history	35673	1586	47974	0		false	true	1676	true	true	0
+diff	30503	842	42751	0		false	true	2056	true	true	0
+pipe	13262		24331	0		false	true	160	true	true	0
+raw	12028		23135	0		false	true	172	true	true	0
+rev	27241		38357	0		false	true	172	true	true	0
+resize	38415	1867	51574	0		false	true	2580	true	true	0
+focus	38323		106262	0		false	true	5011	true	true	0
+pager-scroll	12365	781	24427	0		false	true	875	true	true	0
+signal	36557		48514		15	false	true	997	true	true	0
+suspend	39427		59408	0		false	true	2010	true	true	0
+startup-error			33807	1		false	true	0	true	true	0
+runtime-error	12336		40108	1		false	true	181	true	true	0
+no-tty			22687	1		false	true	0	true	true	0

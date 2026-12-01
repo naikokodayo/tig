@@ -1,0 +1,865 @@
+phase	scenario	implementation	total	failed	metric	n	p50	p95	max
+first	diff	c	1	0	first_us	1	131193	131193	131193
+first	diff	c	1	0	response_us	1	187	187	187
+first	diff	c	1	0	focus_diff_us	0			
+first	diff	c	1	0	peak_rss_bytes	1	7094272	7094272	7094272
+first	diff	c	1	0	startup_sampled_rss_bytes	1	3309568	3309568	3309568
+first	diff	c	1	0	action_sampled_rss_bytes	1	3784704	3784704	3784704
+first	diff	c	1	0	idle_sampled_rss_bytes	1	3784704	3784704	3784704
+first	diff	c	1	0	idle_cpu_ppm	1	0	0	0
+first	diff	c	1	0	idle_tty_bytes	1	0	0	0
+first	diff	c	1	0	git_total_us	1	12588	12588	12588
+first	diff	c	1	0	recovery_us	0			
+first	diff	c	1	0	tty_bytes	1	4709	4709	4709
+first	diff	legacy	1	0	first_us	1	258567	258567	258567
+first	diff	legacy	1	0	response_us	1	281	281	281
+first	diff	legacy	1	0	focus_diff_us	0			
+first	diff	legacy	1	0	peak_rss_bytes	1	7307264	7307264	7307264
+first	diff	legacy	1	0	startup_sampled_rss_bytes	1	7192576	7192576	7192576
+first	diff	legacy	1	0	action_sampled_rss_bytes	1	7307264	7307264	7307264
+first	diff	legacy	1	0	idle_sampled_rss_bytes	1	7307264	7307264	7307264
+first	diff	legacy	1	0	idle_cpu_ppm	1	581	581	581
+first	diff	legacy	1	0	idle_tty_bytes	1	0	0	0
+first	diff	legacy	1	0	git_total_us	1	24725	24725	24725
+first	diff	legacy	1	0	recovery_us	0			
+first	diff	legacy	1	0	tty_bytes	1	1993	1993	1993
+first	diff	nsh	1	0	first_us	1	32892	32892	32892
+first	diff	nsh	1	0	response_us	1	1794	1794	1794
+first	diff	nsh	1	0	focus_diff_us	0			
+first	diff	nsh	1	0	peak_rss_bytes	1	18710528	18710528	18710528
+first	diff	nsh	1	0	startup_sampled_rss_bytes	1	18333696	18333696	18333696
+first	diff	nsh	1	0	action_sampled_rss_bytes	1	18579456	18579456	18579456
+first	diff	nsh	1	0	idle_sampled_rss_bytes	1	18579456	18579456	18579456
+first	diff	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	diff	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	diff	nsh	1	0	git_total_us	1	3700	3700	3700
+first	diff	nsh	1	0	recovery_us	0			
+first	diff	nsh	1	0	tty_bytes	1	2056	2056	2056
+first	history	c	1	0	first_us	1	95119	95119	95119
+first	history	c	1	0	response_us	1	215	215	215
+first	history	c	1	0	focus_diff_us	0			
+first	history	c	1	0	peak_rss_bytes	1	5701632	5701632	5701632
+first	history	c	1	0	startup_sampled_rss_bytes	1	3489792	3489792	3489792
+first	history	c	1	0	action_sampled_rss_bytes	1	3604480	3604480	3604480
+first	history	c	1	0	idle_sampled_rss_bytes	1	3604480	3604480	3604480
+first	history	c	1	0	idle_cpu_ppm	1	0	0	0
+first	history	c	1	0	idle_tty_bytes	1	0	0	0
+first	history	c	1	0	git_total_us	1	15280	15280	15280
+first	history	c	1	0	recovery_us	0			
+first	history	c	1	0	tty_bytes	1	3866	3866	3866
+first	history	legacy	1	0	first_us	1	214838	214838	214838
+first	history	legacy	1	0	response_us	1	295	295	295
+first	history	legacy	1	0	focus_diff_us	0			
+first	history	legacy	1	0	peak_rss_bytes	1	5701632	5701632	5701632
+first	history	legacy	1	0	startup_sampled_rss_bytes	1	4751360	4751360	4751360
+first	history	legacy	1	0	action_sampled_rss_bytes	1	4947968	4947968	4947968
+first	history	legacy	1	0	idle_sampled_rss_bytes	1	4947968	4947968	4947968
+first	history	legacy	1	0	idle_cpu_ppm	1	428	428	428
+first	history	legacy	1	0	idle_tty_bytes	1	0	0	0
+first	history	legacy	1	0	git_total_us	1	34068	34068	34068
+first	history	legacy	1	0	recovery_us	0			
+first	history	legacy	1	0	tty_bytes	1	3513	3513	3513
+first	history	nsh	1	0	first_us	1	39263	39263	39263
+first	history	nsh	1	0	response_us	1	1271	1271	1271
+first	history	nsh	1	0	focus_diff_us	0			
+first	history	nsh	1	0	peak_rss_bytes	1	18595840	18595840	18595840
+first	history	nsh	1	0	startup_sampled_rss_bytes	1	18251776	18251776	18251776
+first	history	nsh	1	0	action_sampled_rss_bytes	1	18464768	18464768	18464768
+first	history	nsh	1	0	idle_sampled_rss_bytes	1	18464768	18464768	18464768
+first	history	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	history	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	history	nsh	1	0	git_total_us	1	10862	10862	10862
+first	history	nsh	1	0	recovery_us	0			
+first	history	nsh	1	0	tty_bytes	1	1676	1676	1676
+first	large-diff	c	1	0	first_us	1	124333	124333	124333
+first	large-diff	c	1	0	response_us	1	181	181	181
+first	large-diff	c	1	0	focus_diff_us	0			
+first	large-diff	c	1	0	peak_rss_bytes	1	6881280	6881280	6881280
+first	large-diff	c	1	0	startup_sampled_rss_bytes	1	3293184	3293184	3293184
+first	large-diff	c	1	0	action_sampled_rss_bytes	1	3833856	3833856	3833856
+first	large-diff	c	1	0	idle_sampled_rss_bytes	1	3833856	3833856	3833856
+first	large-diff	c	1	0	idle_cpu_ppm	1	0	0	0
+first	large-diff	c	1	0	idle_tty_bytes	1	0	0	0
+first	large-diff	c	1	0	git_total_us	1	13500	13500	13500
+first	large-diff	c	1	0	recovery_us	0			
+first	large-diff	c	1	0	tty_bytes	1	8478	8478	8478
+first	large-diff	legacy	1	0	first_us	1	255643	255643	255643
+first	large-diff	legacy	1	0	response_us	1	265	265	265
+first	large-diff	legacy	1	0	focus_diff_us	0			
+first	large-diff	legacy	1	0	peak_rss_bytes	1	7323648	7323648	7323648
+first	large-diff	legacy	1	0	startup_sampled_rss_bytes	1	7208960	7208960	7208960
+first	large-diff	legacy	1	0	action_sampled_rss_bytes	1	7323648	7323648	7323648
+first	large-diff	legacy	1	0	idle_sampled_rss_bytes	1	7323648	7323648	7323648
+first	large-diff	legacy	1	0	idle_cpu_ppm	1	565	565	565
+first	large-diff	legacy	1	0	idle_tty_bytes	1	0	0	0
+first	large-diff	legacy	1	0	git_total_us	1	24303	24303	24303
+first	large-diff	legacy	1	0	recovery_us	0			
+first	large-diff	legacy	1	0	tty_bytes	1	2425	2425	2425
+first	large-diff	nsh	1	0	first_us	1	31286	31286	31286
+first	large-diff	nsh	1	0	response_us	1	998	998	998
+first	large-diff	nsh	1	0	focus_diff_us	0			
+first	large-diff	nsh	1	0	peak_rss_bytes	1	18890752	18890752	18890752
+first	large-diff	nsh	1	0	startup_sampled_rss_bytes	1	18481152	18481152	18481152
+first	large-diff	nsh	1	0	action_sampled_rss_bytes	1	18759680	18759680	18759680
+first	large-diff	nsh	1	0	idle_sampled_rss_bytes	1	18759680	18759680	18759680
+first	large-diff	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	large-diff	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	large-diff	nsh	1	0	git_total_us	1	3679	3679	3679
+first	large-diff	nsh	1	0	recovery_us	0			
+first	large-diff	nsh	1	0	tty_bytes	1	2678	2678	2678
+first	large-history	c	1	0	first_us	1	453384	453384	453384
+first	large-history	c	1	0	response_us	1	219	219	219
+first	large-history	c	1	0	focus_diff_us	0			
+first	large-history	c	1	0	peak_rss_bytes	1	89063424	89063424	89063424
+first	large-history	c	1	0	startup_sampled_rss_bytes	1	3424256	3424256	3424256
+first	large-history	c	1	0	action_sampled_rss_bytes	1	32636928	32636928	32636928
+first	large-history	c	1	0	idle_sampled_rss_bytes	1	32636928	32636928	32636928
+first	large-history	c	1	0	idle_cpu_ppm	1	0	0	0
+first	large-history	c	1	0	idle_tty_bytes	1	0	0	0
+first	large-history	c	1	0	git_total_us	1	799237	799237	799237
+first	large-history	c	1	0	recovery_us	0			
+first	large-history	c	1	0	tty_bytes	1	52858	52858	52858
+first	large-history	legacy	1	0	first_us	1	1931696	1931696	1931696
+first	large-history	legacy	1	0	response_us	1	944	944	944
+first	large-history	legacy	1	0	focus_diff_us	0			
+first	large-history	legacy	1	0	peak_rss_bytes	1	291389440	291389440	291389440
+first	large-history	legacy	1	0	startup_sampled_rss_bytes	1	290979840	290979840	290979840
+first	large-history	legacy	1	0	action_sampled_rss_bytes	1	285589504	285589504	285589504
+first	large-history	legacy	1	0	idle_sampled_rss_bytes	1	285589504	285589504	285589504
+first	large-history	legacy	1	0	idle_cpu_ppm	1	597	597	597
+first	large-history	legacy	1	0	idle_tty_bytes	1	0	0	0
+first	large-history	legacy	1	0	git_total_us	1	1288591	1288591	1288591
+first	large-history	legacy	1	0	recovery_us	0			
+first	large-history	legacy	1	0	tty_bytes	1	3462	3462	3462
+first	large-history	nsh	1	0	first_us	1	575333	575333	575333
+first	large-history	nsh	1	0	response_us	1	1816	1816	1816
+first	large-history	nsh	1	0	focus_diff_us	0			
+first	large-history	nsh	1	0	peak_rss_bytes	1	59768832	59768832	59768832
+first	large-history	nsh	1	0	startup_sampled_rss_bytes	1	45170688	45170688	45170688
+first	large-history	nsh	1	0	action_sampled_rss_bytes	1	45416448	45416448	45416448
+first	large-history	nsh	1	0	idle_sampled_rss_bytes	1	45416448	45416448	45416448
+first	large-history	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	large-history	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	large-history	nsh	1	0	git_total_us	1	534806	534806	534806
+first	large-history	nsh	1	0	recovery_us	0			
+first	large-history	nsh	1	0	tty_bytes	1	2145	2145	2145
+first	large-split	c	1	0	first_us	1	454088	454088	454088
+first	large-split	c	1	0	response_us	1	19664	19664	19664
+first	large-split	c	1	0	focus_diff_us	1	306	306	306
+first	large-split	c	1	0	peak_rss_bytes	1	89407488	89407488	89407488
+first	large-split	c	1	0	startup_sampled_rss_bytes	1	3375104	3375104	3375104
+first	large-split	c	1	0	action_sampled_rss_bytes	1	23511040	23511040	23511040
+first	large-split	c	1	0	idle_sampled_rss_bytes	1	33193984	33193984	33193984
+first	large-split	c	1	0	idle_cpu_ppm	1	428450	428450	428450
+first	large-split	c	1	0	idle_tty_bytes	1	0	0	0
+first	large-split	c	1	0	git_total_us	1	829970	829970	829970
+first	large-split	c	1	0	recovery_us	0			
+first	large-split	c	1	0	tty_bytes	1	7599	7599	7599
+first	large-split	legacy	1	1	first_us	0			
+first	large-split	legacy	1	1	response_us	0			
+first	large-split	legacy	1	1	focus_diff_us	0			
+first	large-split	legacy	1	1	peak_rss_bytes	0			
+first	large-split	legacy	1	1	startup_sampled_rss_bytes	0			
+first	large-split	legacy	1	1	action_sampled_rss_bytes	0			
+first	large-split	legacy	1	1	idle_sampled_rss_bytes	0			
+first	large-split	legacy	1	1	idle_cpu_ppm	0			
+first	large-split	legacy	1	1	idle_tty_bytes	0			
+first	large-split	legacy	1	1	git_total_us	0			
+first	large-split	legacy	1	1	recovery_us	0			
+first	large-split	legacy	1	1	tty_bytes	0			
+first	large-split	nsh	1	0	first_us	1	568617	568617	568617
+first	large-split	nsh	1	0	response_us	1	20133	20133	20133
+first	large-split	nsh	1	0	focus_diff_us	1	1704	1704	1704
+first	large-split	nsh	1	0	peak_rss_bytes	1	61849600	61849600	61849600
+first	large-split	nsh	1	0	startup_sampled_rss_bytes	1	45137920	45137920	45137920
+first	large-split	nsh	1	0	action_sampled_rss_bytes	1	46383104	46383104	46383104
+first	large-split	nsh	1	0	idle_sampled_rss_bytes	1	46383104	46383104	46383104
+first	large-split	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	large-split	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	large-split	nsh	1	0	git_total_us	1	531587	531587	531587
+first	large-split	nsh	1	0	recovery_us	0			
+first	large-split	nsh	1	0	tty_bytes	1	4168	4168	4168
+first	merge	c	1	0	first_us	1	78596	78596	78596
+first	merge	c	1	0	response_us	0			
+first	merge	c	1	0	focus_diff_us	0			
+first	merge	c	1	0	peak_rss_bytes	1	5636096	5636096	5636096
+first	merge	c	1	0	startup_sampled_rss_bytes	1	3407872	3407872	3407872
+first	merge	c	1	0	action_sampled_rss_bytes	1	3407872	3407872	3407872
+first	merge	c	1	0	idle_sampled_rss_bytes	1	3407872	3407872	3407872
+first	merge	c	1	0	idle_cpu_ppm	1	0	0	0
+first	merge	c	1	0	idle_tty_bytes	1	0	0	0
+first	merge	c	1	0	git_total_us	1	6233	6233	6233
+first	merge	c	1	0	recovery_us	0			
+first	merge	c	1	0	tty_bytes	1	731	731	731
+first	merge	legacy	1	0	first_us	1	196560	196560	196560
+first	merge	legacy	1	0	response_us	0			
+first	merge	legacy	1	0	focus_diff_us	0			
+first	merge	legacy	1	0	peak_rss_bytes	1	5488640	5488640	5488640
+first	merge	legacy	1	0	startup_sampled_rss_bytes	1	3538944	3538944	3538944
+first	merge	legacy	1	0	action_sampled_rss_bytes	1	3653632	3653632	3653632
+first	merge	legacy	1	0	idle_sampled_rss_bytes	1	3653632	3653632	3653632
+first	merge	legacy	1	0	idle_cpu_ppm	1	590	590	590
+first	merge	legacy	1	0	idle_tty_bytes	1	0	0	0
+first	merge	legacy	1	0	git_total_us	1	16586	16586	16586
+first	merge	legacy	1	0	recovery_us	0			
+first	merge	legacy	1	0	tty_bytes	1	840	840	840
+first	merge	nsh	1	0	first_us	1	36422	36422	36422
+first	merge	nsh	1	0	response_us	0			
+first	merge	nsh	1	0	focus_diff_us	0			
+first	merge	nsh	1	0	peak_rss_bytes	1	17776640	17776640	17776640
+first	merge	nsh	1	0	startup_sampled_rss_bytes	1	17596416	17596416	17596416
+first	merge	nsh	1	0	action_sampled_rss_bytes	1	17596416	17596416	17596416
+first	merge	nsh	1	0	idle_sampled_rss_bytes	1	17596416	17596416	17596416
+first	merge	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	merge	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	merge	nsh	1	0	git_total_us	1	2115	2115	2115
+first	merge	nsh	1	0	recovery_us	0			
+first	merge	nsh	1	0	tty_bytes	1	256	256	256
+first	pipe	c	1	0	first_us	1	65282	65282	65282
+first	pipe	c	1	0	response_us	0			
+first	pipe	c	1	0	focus_diff_us	0			
+first	pipe	c	1	0	peak_rss_bytes	1	4997120	4997120	4997120
+first	pipe	c	1	0	startup_sampled_rss_bytes	1	3145728	3145728	3145728
+first	pipe	c	1	0	action_sampled_rss_bytes	1	3145728	3145728	3145728
+first	pipe	c	1	0	idle_sampled_rss_bytes	1	3145728	3145728	3145728
+first	pipe	c	1	0	idle_cpu_ppm	1	0	0	0
+first	pipe	c	1	0	idle_tty_bytes	1	0	0	0
+first	pipe	c	1	0	git_total_us	1	5089	5089	5089
+first	pipe	c	1	0	recovery_us	1	12966	12966	12966
+first	pipe	c	1	0	tty_bytes	1	278	278	278
+first	pipe	legacy	1	1	first_us	0			
+first	pipe	legacy	1	1	response_us	0			
+first	pipe	legacy	1	1	focus_diff_us	0			
+first	pipe	legacy	1	1	peak_rss_bytes	0			
+first	pipe	legacy	1	1	startup_sampled_rss_bytes	0			
+first	pipe	legacy	1	1	action_sampled_rss_bytes	0			
+first	pipe	legacy	1	1	idle_sampled_rss_bytes	0			
+first	pipe	legacy	1	1	idle_cpu_ppm	0			
+first	pipe	legacy	1	1	idle_tty_bytes	0			
+first	pipe	legacy	1	1	git_total_us	0			
+first	pipe	legacy	1	1	recovery_us	0			
+first	pipe	legacy	1	1	tty_bytes	0			
+first	pipe	nsh	1	0	first_us	1	16332	16332	16332
+first	pipe	nsh	1	0	response_us	0			
+first	pipe	nsh	1	0	focus_diff_us	0			
+first	pipe	nsh	1	0	peak_rss_bytes	1	17727488	17727488	17727488
+first	pipe	nsh	1	0	startup_sampled_rss_bytes	1	17547264	17547264	17547264
+first	pipe	nsh	1	0	action_sampled_rss_bytes	1	17547264	17547264	17547264
+first	pipe	nsh	1	0	idle_sampled_rss_bytes	1	17547264	17547264	17547264
+first	pipe	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	pipe	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	pipe	nsh	1	0	git_total_us	1	0	0	0
+first	pipe	nsh	1	0	recovery_us	1	13212	13212	13212
+first	pipe	nsh	1	0	tty_bytes	1	160	160	160
+first	raw	c	1	0	first_us	1	110322	110322	110322
+first	raw	c	1	0	response_us	0			
+first	raw	c	1	0	focus_diff_us	0			
+first	raw	c	1	0	peak_rss_bytes	1	4980736	4980736	4980736
+first	raw	c	1	0	startup_sampled_rss_bytes	1	3375104	3375104	3375104
+first	raw	c	1	0	action_sampled_rss_bytes	1	3391488	3391488	3391488
+first	raw	c	1	0	idle_sampled_rss_bytes	1	3391488	3391488	3391488
+first	raw	c	1	0	idle_cpu_ppm	1	0	0	0
+first	raw	c	1	0	idle_tty_bytes	1	0	0	0
+first	raw	c	1	0	git_total_us	1	6482	6482	6482
+first	raw	c	1	0	recovery_us	1	12297	12297	12297
+first	raw	c	1	0	tty_bytes	1	355	355	355
+first	raw	legacy	1	1	first_us	0			
+first	raw	legacy	1	1	response_us	0			
+first	raw	legacy	1	1	focus_diff_us	0			
+first	raw	legacy	1	1	peak_rss_bytes	0			
+first	raw	legacy	1	1	startup_sampled_rss_bytes	0			
+first	raw	legacy	1	1	action_sampled_rss_bytes	0			
+first	raw	legacy	1	1	idle_sampled_rss_bytes	0			
+first	raw	legacy	1	1	idle_cpu_ppm	0			
+first	raw	legacy	1	1	idle_tty_bytes	0			
+first	raw	legacy	1	1	git_total_us	0			
+first	raw	legacy	1	1	recovery_us	0			
+first	raw	legacy	1	1	tty_bytes	0			
+first	raw	nsh	1	0	first_us	1	12608	12608	12608
+first	raw	nsh	1	0	response_us	0			
+first	raw	nsh	1	0	focus_diff_us	0			
+first	raw	nsh	1	0	peak_rss_bytes	1	17825792	17825792	17825792
+first	raw	nsh	1	0	startup_sampled_rss_bytes	1	17645568	17645568	17645568
+first	raw	nsh	1	0	action_sampled_rss_bytes	1	17645568	17645568	17645568
+first	raw	nsh	1	0	idle_sampled_rss_bytes	1	17645568	17645568	17645568
+first	raw	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	raw	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	raw	nsh	1	0	git_total_us	1	0	0	0
+first	raw	nsh	1	0	recovery_us	1	12168	12168	12168
+first	raw	nsh	1	0	tty_bytes	1	172	172	172
+first	resize	c	1	0	first_us	1	103115	103115	103115
+first	resize	c	1	0	response_us	1	440	440	440
+first	resize	c	1	0	focus_diff_us	0			
+first	resize	c	1	0	peak_rss_bytes	1	5718016	5718016	5718016
+first	resize	c	1	0	startup_sampled_rss_bytes	1	3358720	3358720	3358720
+first	resize	c	1	0	action_sampled_rss_bytes	1	3670016	3670016	3670016
+first	resize	c	1	0	idle_sampled_rss_bytes	1	3670016	3670016	3670016
+first	resize	c	1	0	idle_cpu_ppm	1	0	0	0
+first	resize	c	1	0	idle_tty_bytes	1	0	0	0
+first	resize	c	1	0	git_total_us	1	28702	28702	28702
+first	resize	c	1	0	recovery_us	0			
+first	resize	c	1	0	tty_bytes	1	6492	6492	6492
+first	resize	legacy	1	0	first_us	1	220111	220111	220111
+first	resize	legacy	1	0	response_us	1	524	524	524
+first	resize	legacy	1	0	focus_diff_us	0			
+first	resize	legacy	1	0	peak_rss_bytes	1	5701632	5701632	5701632
+first	resize	legacy	1	0	startup_sampled_rss_bytes	1	4849664	4849664	4849664
+first	resize	legacy	1	0	action_sampled_rss_bytes	1	4915200	4915200	4915200
+first	resize	legacy	1	0	idle_sampled_rss_bytes	1	4915200	4915200	4915200
+first	resize	legacy	1	0	idle_cpu_ppm	1	278	278	278
+first	resize	legacy	1	0	idle_tty_bytes	1	0	0	0
+first	resize	legacy	1	0	git_total_us	1	33237	33237	33237
+first	resize	legacy	1	0	recovery_us	0			
+first	resize	legacy	1	0	tty_bytes	1	4550	4550	4550
+first	resize	nsh	1	0	first_us	1	48274	48274	48274
+first	resize	nsh	1	0	response_us	1	2374	2374	2374
+first	resize	nsh	1	0	focus_diff_us	0			
+first	resize	nsh	1	0	peak_rss_bytes	1	19464192	19464192	19464192
+first	resize	nsh	1	0	startup_sampled_rss_bytes	1	18186240	18186240	18186240
+first	resize	nsh	1	0	action_sampled_rss_bytes	1	19333120	19333120	19333120
+first	resize	nsh	1	0	idle_sampled_rss_bytes	1	19333120	19333120	19333120
+first	resize	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	resize	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	resize	nsh	1	0	git_total_us	1	10908	10908	10908
+first	resize	nsh	1	0	recovery_us	0			
+first	resize	nsh	1	0	tty_bytes	1	2580	2580	2580
+first	rev	c	1	0	first_us	1	154572	154572	154572
+first	rev	c	1	0	response_us	0			
+first	rev	c	1	0	focus_diff_us	0			
+first	rev	c	1	0	peak_rss_bytes	1	5586944	5586944	5586944
+first	rev	c	1	0	startup_sampled_rss_bytes	1	3457024	3457024	3457024
+first	rev	c	1	0	action_sampled_rss_bytes	1	3457024	3457024	3457024
+first	rev	c	1	0	idle_sampled_rss_bytes	1	3457024	3457024	3457024
+first	rev	c	1	0	idle_cpu_ppm	1	0	0	0
+first	rev	c	1	0	idle_tty_bytes	1	0	0	0
+first	rev	c	1	0	git_total_us	1	9850	9850	9850
+first	rev	c	1	0	recovery_us	1	13107	13107	13107
+first	rev	c	1	0	tty_bytes	1	348	348	348
+first	rev	legacy	1	1	first_us	0			
+first	rev	legacy	1	1	response_us	0			
+first	rev	legacy	1	1	focus_diff_us	0			
+first	rev	legacy	1	1	peak_rss_bytes	0			
+first	rev	legacy	1	1	startup_sampled_rss_bytes	0			
+first	rev	legacy	1	1	action_sampled_rss_bytes	0			
+first	rev	legacy	1	1	idle_sampled_rss_bytes	0			
+first	rev	legacy	1	1	idle_cpu_ppm	0			
+first	rev	legacy	1	1	idle_tty_bytes	0			
+first	rev	legacy	1	1	git_total_us	0			
+first	rev	legacy	1	1	recovery_us	0			
+first	rev	legacy	1	1	tty_bytes	0			
+first	rev	nsh	1	0	first_us	1	34830	34830	34830
+first	rev	nsh	1	0	response_us	0			
+first	rev	nsh	1	0	focus_diff_us	0			
+first	rev	nsh	1	0	peak_rss_bytes	1	17629184	17629184	17629184
+first	rev	nsh	1	0	startup_sampled_rss_bytes	1	17448960	17448960	17448960
+first	rev	nsh	1	0	action_sampled_rss_bytes	1	17448960	17448960	17448960
+first	rev	nsh	1	0	idle_sampled_rss_bytes	1	17448960	17448960	17448960
+first	rev	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	rev	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	rev	nsh	1	0	git_total_us	1	1995	1995	1995
+first	rev	nsh	1	0	recovery_us	1	12955	12955	12955
+first	rev	nsh	1	0	tty_bytes	1	172	172	172
+first	small	c	1	0	first_us	1	520133	520133	520133
+first	small	c	1	0	response_us	1	17465	17465	17465
+first	small	c	1	0	focus_diff_us	0			
+first	small	c	1	0	peak_rss_bytes	1	5750784	5750784	5750784
+first	small	c	1	0	startup_sampled_rss_bytes	1	3407872	3407872	3407872
+first	small	c	1	0	action_sampled_rss_bytes	1	3653632	3653632	3653632
+first	small	c	1	0	idle_sampled_rss_bytes	1	3653632	3653632	3653632
+first	small	c	1	0	idle_cpu_ppm	1	0	0	0
+first	small	c	1	0	idle_tty_bytes	1	0	0	0
+first	small	c	1	0	git_total_us	1	9785	9785	9785
+first	small	c	1	0	recovery_us	0			
+first	small	c	1	0	tty_bytes	1	2176	2176	2176
+first	small	legacy	1	0	first_us	1	652167	652167	652167
+first	small	legacy	1	0	response_us	1	191312	191312	191312
+first	small	legacy	1	0	focus_diff_us	0			
+first	small	legacy	1	0	peak_rss_bytes	1	5685248	5685248	5685248
+first	small	legacy	1	0	startup_sampled_rss_bytes	1	3604480	3604480	3604480
+first	small	legacy	1	0	action_sampled_rss_bytes	1	3833856	3833856	3833856
+first	small	legacy	1	0	idle_sampled_rss_bytes	1	3833856	3833856	3833856
+first	small	legacy	1	0	idle_cpu_ppm	1	636	636	636
+first	small	legacy	1	0	idle_tty_bytes	1	0	0	0
+first	small	legacy	1	0	git_total_us	1	35094	35094	35094
+first	small	legacy	1	0	recovery_us	0			
+first	small	legacy	1	0	tty_bytes	1	2711	2711	2711
+first	small	nsh	1	0	first_us	1	594818	594818	594818
+first	small	nsh	1	0	response_us	1	19753	19753	19753
+first	small	nsh	1	0	focus_diff_us	0			
+first	small	nsh	1	0	peak_rss_bytes	1	18448384	18448384	18448384
+first	small	nsh	1	0	startup_sampled_rss_bytes	1	17498112	17498112	17498112
+first	small	nsh	1	0	action_sampled_rss_bytes	1	18284544	18284544	18284544
+first	small	nsh	1	0	idle_sampled_rss_bytes	1	18284544	18284544	18284544
+first	small	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	small	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	small	nsh	1	0	git_total_us	1	4303	4303	4303
+first	small	nsh	1	0	recovery_us	0			
+first	small	nsh	1	0	tty_bytes	1	1142	1142	1142
+first	split	c	1	0	first_us	1	86298	86298	86298
+first	split	c	1	0	response_us	1	19480	19480	19480
+first	split	c	1	0	focus_diff_us	1	510	510	510
+first	split	c	1	0	peak_rss_bytes	1	7127040	7127040	7127040
+first	split	c	1	0	startup_sampled_rss_bytes	1	3407872	3407872	3407872
+first	split	c	1	0	action_sampled_rss_bytes	1	4292608	4292608	4292608
+first	split	c	1	0	idle_sampled_rss_bytes	1	4292608	4292608	4292608
+first	split	c	1	0	idle_cpu_ppm	1	0	0	0
+first	split	c	1	0	idle_tty_bytes	1	0	0	0
+first	split	c	1	0	git_total_us	1	20292	20292	20292
+first	split	c	1	0	recovery_us	0			
+first	split	c	1	0	tty_bytes	1	6596	6596	6596
+first	split	legacy	1	1	first_us	0			
+first	split	legacy	1	1	response_us	0			
+first	split	legacy	1	1	focus_diff_us	0			
+first	split	legacy	1	1	peak_rss_bytes	0			
+first	split	legacy	1	1	startup_sampled_rss_bytes	0			
+first	split	legacy	1	1	action_sampled_rss_bytes	0			
+first	split	legacy	1	1	idle_sampled_rss_bytes	0			
+first	split	legacy	1	1	idle_cpu_ppm	0			
+first	split	legacy	1	1	idle_tty_bytes	0			
+first	split	legacy	1	1	git_total_us	0			
+first	split	legacy	1	1	recovery_us	0			
+first	split	legacy	1	1	tty_bytes	0			
+first	split	nsh	1	0	first_us	1	42063	42063	42063
+first	split	nsh	1	0	response_us	1	23475	23475	23475
+first	split	nsh	1	0	focus_diff_us	1	7032	7032	7032
+first	split	nsh	1	0	peak_rss_bytes	1	19873792	19873792	19873792
+first	split	nsh	1	0	startup_sampled_rss_bytes	1	18169856	18169856	18169856
+first	split	nsh	1	0	action_sampled_rss_bytes	1	19742720	19742720	19742720
+first	split	nsh	1	0	idle_sampled_rss_bytes	1	19742720	19742720	19742720
+first	split	nsh	1	0	idle_cpu_ppm	1	0	0	0
+first	split	nsh	1	0	idle_tty_bytes	1	0	0	0
+first	split	nsh	1	0	git_total_us	1	15629	15629	15629
+first	split	nsh	1	0	recovery_us	0			
+first	split	nsh	1	0	tty_bytes	1	3053	3053	3053
+warm	diff	c	30	0	first_us	30	135992	152450	166537
+warm	diff	c	30	0	response_us	30	201	249	264
+warm	diff	c	30	0	focus_diff_us	0			
+warm	diff	c	30	0	peak_rss_bytes	30	7143424	7208960	7241728
+warm	diff	c	30	0	startup_sampled_rss_bytes	30	3325952	3358720	3407872
+warm	diff	c	30	0	action_sampled_rss_bytes	30	3817472	3866624	3866624
+warm	diff	c	30	0	idle_sampled_rss_bytes	30	3817472	3866624	3866624
+warm	diff	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	diff	c	30	0	idle_tty_bytes	30	0	0	0
+warm	diff	c	30	0	git_total_us	30	12638	15387	15585
+warm	diff	c	30	0	recovery_us	0			
+warm	diff	c	30	0	tty_bytes	30	4709	4709	4709
+warm	diff	legacy	30	0	first_us	30	270158	308883	327025
+warm	diff	legacy	30	0	response_us	30	280	375	376
+warm	diff	legacy	30	0	focus_diff_us	0			
+warm	diff	legacy	30	0	peak_rss_bytes	30	7241728	7340032	7536640
+warm	diff	legacy	30	0	startup_sampled_rss_bytes	30	7127040	7241728	7421952
+warm	diff	legacy	30	0	action_sampled_rss_bytes	30	7241728	7340032	7536640
+warm	diff	legacy	30	0	idle_sampled_rss_bytes	30	7241728	7340032	7536640
+warm	diff	legacy	30	0	idle_cpu_ppm	30	417	654	714
+warm	diff	legacy	30	0	idle_tty_bytes	30	0	0	0
+warm	diff	legacy	30	0	git_total_us	30	22892	27878	29979
+warm	diff	legacy	30	0	recovery_us	0			
+warm	diff	legacy	30	0	tty_bytes	30	1993	1993	1993
+warm	diff	nsh	30	0	first_us	30	34779	46562	48376
+warm	diff	nsh	30	0	response_us	30	1060	1603	1638
+warm	diff	nsh	30	0	focus_diff_us	0			
+warm	diff	nsh	30	0	peak_rss_bytes	30	18776064	18907136	18972672
+warm	diff	nsh	30	0	startup_sampled_rss_bytes	30	18415616	18546688	18546688
+warm	diff	nsh	30	0	action_sampled_rss_bytes	30	18644992	18776064	18825216
+warm	diff	nsh	30	0	idle_sampled_rss_bytes	30	18644992	18776064	18825216
+warm	diff	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	diff	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	diff	nsh	30	0	git_total_us	30	3917	5225	5444
+warm	diff	nsh	30	0	recovery_us	0			
+warm	diff	nsh	30	0	tty_bytes	30	2056	2056	2056
+warm	history	c	30	0	first_us	30	94070	120925	126373
+warm	history	c	30	0	response_us	30	234	298	300
+warm	history	c	30	0	focus_diff_us	0			
+warm	history	c	30	0	peak_rss_bytes	30	5734400	5799936	5799936
+warm	history	c	30	0	startup_sampled_rss_bytes	30	3407872	3457024	3506176
+warm	history	c	30	0	action_sampled_rss_bytes	30	3522560	3588096	3620864
+warm	history	c	30	0	idle_sampled_rss_bytes	30	3522560	3588096	3620864
+warm	history	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	history	c	30	0	idle_tty_bytes	30	0	0	0
+warm	history	c	30	0	git_total_us	30	15210	19514	36402
+warm	history	c	30	0	recovery_us	0			
+warm	history	c	30	0	tty_bytes	30	3931	3931	3931
+warm	history	legacy	30	0	first_us	30	225208	258940	259203
+warm	history	legacy	30	0	response_us	30	370	457	477
+warm	history	legacy	30	0	focus_diff_us	0			
+warm	history	legacy	30	0	peak_rss_bytes	30	5619712	5685248	5718016
+warm	history	legacy	30	0	startup_sampled_rss_bytes	30	4816896	5046272	5062656
+warm	history	legacy	30	0	action_sampled_rss_bytes	30	4980736	5193728	5210112
+warm	history	legacy	30	0	idle_sampled_rss_bytes	30	4980736	5193728	5210112
+warm	history	legacy	30	0	idle_cpu_ppm	30	323	612	694
+warm	history	legacy	30	0	idle_tty_bytes	30	0	0	0
+warm	history	legacy	30	0	git_total_us	30	34030	38360	39275
+warm	history	legacy	30	0	recovery_us	0			
+warm	history	legacy	30	0	tty_bytes	30	3513	3513	3513
+warm	history	nsh	30	0	first_us	30	42811	49139	51133
+warm	history	nsh	30	0	response_us	30	1546	2189	2458
+warm	history	nsh	30	0	focus_diff_us	0			
+warm	history	nsh	30	0	peak_rss_bytes	30	18595840	18644992	18677760
+warm	history	nsh	30	0	startup_sampled_rss_bytes	30	18219008	18268160	18284544
+warm	history	nsh	30	0	action_sampled_rss_bytes	30	18448384	18481152	18530304
+warm	history	nsh	30	0	idle_sampled_rss_bytes	30	18448384	18481152	18530304
+warm	history	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	history	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	history	nsh	30	0	git_total_us	30	11507	13588	15465
+warm	history	nsh	30	0	recovery_us	0			
+warm	history	nsh	30	0	tty_bytes	30	1676	1676	1676
+warm	large-diff	c	30	0	first_us	30	139688	159835	162530
+warm	large-diff	c	30	0	response_us	30	195	243	252
+warm	large-diff	c	30	0	focus_diff_us	0			
+warm	large-diff	c	30	0	peak_rss_bytes	30	6897664	7143424	7258112
+warm	large-diff	c	30	0	startup_sampled_rss_bytes	30	3325952	3358720	3375104
+warm	large-diff	c	30	0	action_sampled_rss_bytes	30	3866624	3915776	3915776
+warm	large-diff	c	30	0	idle_sampled_rss_bytes	30	3866624	3915776	3915776
+warm	large-diff	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	large-diff	c	30	0	idle_tty_bytes	30	0	0	0
+warm	large-diff	c	30	0	git_total_us	30	14889	18356	20801
+warm	large-diff	c	30	0	recovery_us	0			
+warm	large-diff	c	30	0	tty_bytes	30	8478	8478	8478
+warm	large-diff	legacy	30	0	first_us	30	277095	321748	351028
+warm	large-diff	legacy	30	0	response_us	30	254	321	348
+warm	large-diff	legacy	30	0	focus_diff_us	0			
+warm	large-diff	legacy	30	0	peak_rss_bytes	30	7323648	7634944	7634944
+warm	large-diff	legacy	30	0	startup_sampled_rss_bytes	30	7208960	7520256	7520256
+warm	large-diff	legacy	30	0	action_sampled_rss_bytes	30	7323648	7634944	7634944
+warm	large-diff	legacy	30	0	idle_sampled_rss_bytes	30	7323648	7634944	7634944
+warm	large-diff	legacy	30	0	idle_cpu_ppm	30	365	507	618
+warm	large-diff	legacy	30	0	idle_tty_bytes	30	0	0	0
+warm	large-diff	legacy	30	0	git_total_us	30	26321	30721	31575
+warm	large-diff	legacy	30	0	recovery_us	0			
+warm	large-diff	legacy	30	0	tty_bytes	30	2425	2425	2425
+warm	large-diff	nsh	30	0	first_us	30	35886	42591	46839
+warm	large-diff	nsh	30	0	response_us	30	1277	1865	1952
+warm	large-diff	nsh	30	0	focus_diff_us	0			
+warm	large-diff	nsh	30	0	peak_rss_bytes	30	19103744	19283968	19316736
+warm	large-diff	nsh	30	0	startup_sampled_rss_bytes	30	18644992	18825216	18874368
+warm	large-diff	nsh	30	0	action_sampled_rss_bytes	30	18972672	19152896	19185664
+warm	large-diff	nsh	30	0	idle_sampled_rss_bytes	30	18972672	19152896	19185664
+warm	large-diff	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	large-diff	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	large-diff	nsh	30	0	git_total_us	30	4042	6180	7749
+warm	large-diff	nsh	30	0	recovery_us	0			
+warm	large-diff	nsh	30	0	tty_bytes	30	2678	2678	2678
+warm	large-history	c	30	0	first_us	30	477131	555045	626361
+warm	large-history	c	30	0	response_us	30	239	284	498
+warm	large-history	c	30	0	focus_diff_us	0			
+warm	large-history	c	30	0	peak_rss_bytes	30	89210880	91258880	91258880
+warm	large-history	c	30	0	startup_sampled_rss_bytes	30	3407872	3457024	3473408
+warm	large-history	c	30	0	action_sampled_rss_bytes	30	32260096	34242560	34340864
+warm	large-history	c	30	0	idle_sampled_rss_bytes	30	32260096	34242560	34340864
+warm	large-history	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	large-history	c	30	0	idle_tty_bytes	30	0	0	0
+warm	large-history	c	30	0	git_total_us	30	845658	968851	1018168
+warm	large-history	c	30	0	recovery_us	0			
+warm	large-history	c	30	0	tty_bytes	30	52858	52858	52858
+warm	large-history	legacy	30	0	first_us	30	1980367	2306501	2324132
+warm	large-history	legacy	30	0	response_us	30	946	1274	1293
+warm	large-history	legacy	30	0	focus_diff_us	0			
+warm	large-history	legacy	30	0	peak_rss_bytes	30	291799040	291979264	293650432
+warm	large-history	legacy	30	0	startup_sampled_rss_bytes	30	290488320	291913728	291930112
+warm	large-history	legacy	30	0	action_sampled_rss_bytes	30	286031872	286228480	287277056
+warm	large-history	legacy	30	0	idle_sampled_rss_bytes	30	286031872	286228480	287277056
+warm	large-history	legacy	30	0	idle_cpu_ppm	30	331	631	669
+warm	large-history	legacy	30	0	idle_tty_bytes	30	0	0	0
+warm	large-history	legacy	30	0	git_total_us	30	1344771	1589586	1630355
+warm	large-history	legacy	30	0	recovery_us	0			
+warm	large-history	legacy	30	0	tty_bytes	30	3462	3462	3462
+warm	large-history	nsh	30	0	first_us	30	606991	721578	754429
+warm	large-history	nsh	30	0	response_us	30	1887	2129	2153
+warm	large-history	nsh	30	0	focus_diff_us	0			
+warm	large-history	nsh	30	0	peak_rss_bytes	30	59768832	61472768	61554688
+warm	large-history	nsh	30	0	startup_sampled_rss_bytes	30	45252608	46874624	46907392
+warm	large-history	nsh	30	0	action_sampled_rss_bytes	30	45481984	47071232	47153152
+warm	large-history	nsh	30	0	idle_sampled_rss_bytes	30	45481984	47071232	47153152
+warm	large-history	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	large-history	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	large-history	nsh	30	0	git_total_us	30	566168	681314	710918
+warm	large-history	nsh	30	0	recovery_us	0			
+warm	large-history	nsh	30	0	tty_bytes	30	2145	2145	2145
+warm	large-split	c	30	0	first_us	30	465942	490350	503851
+warm	large-split	c	30	0	response_us	30	20121	24376	28678
+warm	large-split	c	30	0	focus_diff_us	30	289	333	2253
+warm	large-split	c	30	0	peak_rss_bytes	30	89194496	90832896	91144192
+warm	large-split	c	30	0	startup_sampled_rss_bytes	30	3391488	3424256	3440640
+warm	large-split	c	30	0	action_sampled_rss_bytes	30	23314432	24756224	25985024
+warm	large-split	c	30	0	idle_sampled_rss_bytes	30	33243136	34816000	34832384
+warm	large-split	c	30	0	idle_cpu_ppm	30	511775	636280	669646
+warm	large-split	c	30	0	idle_tty_bytes	30	0	0	0
+warm	large-split	c	30	0	git_total_us	30	865115	912091	923924
+warm	large-split	c	30	0	recovery_us	0			
+warm	large-split	c	30	0	tty_bytes	30	7561	7599	7611
+warm	large-split	legacy	30	30	first_us	0			
+warm	large-split	legacy	30	30	response_us	0			
+warm	large-split	legacy	30	30	focus_diff_us	0			
+warm	large-split	legacy	30	30	peak_rss_bytes	0			
+warm	large-split	legacy	30	30	startup_sampled_rss_bytes	0			
+warm	large-split	legacy	30	30	action_sampled_rss_bytes	0			
+warm	large-split	legacy	30	30	idle_sampled_rss_bytes	0			
+warm	large-split	legacy	30	30	idle_cpu_ppm	0			
+warm	large-split	legacy	30	30	idle_tty_bytes	0			
+warm	large-split	legacy	30	30	git_total_us	0			
+warm	large-split	legacy	30	30	recovery_us	0			
+warm	large-split	legacy	30	30	tty_bytes	0			
+warm	large-split	nsh	30	0	first_us	30	588349	750411	808815
+warm	large-split	nsh	30	0	response_us	30	21505	26105	30574
+warm	large-split	nsh	30	0	focus_diff_us	30	1928	2595	4578
+warm	large-split	nsh	30	0	peak_rss_bytes	30	59768832	60833792	60932096
+warm	large-split	nsh	30	0	startup_sampled_rss_bytes	30	45219840	46874624	47251456
+warm	large-split	nsh	30	0	action_sampled_rss_bytes	30	46514176	48119808	48873472
+warm	large-split	nsh	30	0	idle_sampled_rss_bytes	30	46514176	48119808	48873472
+warm	large-split	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	large-split	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	large-split	nsh	30	0	git_total_us	30	550738	711026	758472
+warm	large-split	nsh	30	0	recovery_us	0			
+warm	large-split	nsh	30	0	tty_bytes	30	4168	4168	4168
+warm	merge	c	30	0	first_us	30	87053	110174	137849
+warm	merge	c	30	0	response_us	0			
+warm	merge	c	30	0	focus_diff_us	0			
+warm	merge	c	30	0	peak_rss_bytes	30	5586944	5636096	5636096
+warm	merge	c	30	0	startup_sampled_rss_bytes	30	3407872	3457024	3489792
+warm	merge	c	30	0	action_sampled_rss_bytes	30	3407872	3457024	3489792
+warm	merge	c	30	0	idle_sampled_rss_bytes	30	3407872	3457024	3489792
+warm	merge	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	merge	c	30	0	idle_tty_bytes	30	0	0	0
+warm	merge	c	30	0	git_total_us	30	7340	10817	13047
+warm	merge	c	30	0	recovery_us	0			
+warm	merge	c	30	0	tty_bytes	30	731	746	746
+warm	merge	legacy	30	0	first_us	30	211471	244288	270955
+warm	merge	legacy	30	0	response_us	0			
+warm	merge	legacy	30	0	focus_diff_us	0			
+warm	merge	legacy	30	0	peak_rss_bytes	30	5472256	5554176	5554176
+warm	merge	legacy	30	0	startup_sampled_rss_bytes	30	3538944	3588096	3604480
+warm	merge	legacy	30	0	action_sampled_rss_bytes	30	3620864	3653632	3653632
+warm	merge	legacy	30	0	idle_sampled_rss_bytes	30	3620864	3653632	3653632
+warm	merge	legacy	30	0	idle_cpu_ppm	30	331	547	659
+warm	merge	legacy	30	0	idle_tty_bytes	30	0	0	0
+warm	merge	legacy	30	0	git_total_us	30	17853	21570	22928
+warm	merge	legacy	30	0	recovery_us	0			
+warm	merge	legacy	30	0	tty_bytes	30	840	840	840
+warm	merge	nsh	30	0	first_us	30	33286	41447	47287
+warm	merge	nsh	30	0	response_us	0			
+warm	merge	nsh	30	0	focus_diff_us	0			
+warm	merge	nsh	30	0	peak_rss_bytes	30	17842176	17924096	17924096
+warm	merge	nsh	30	0	startup_sampled_rss_bytes	30	17661952	17743872	17743872
+warm	merge	nsh	30	0	action_sampled_rss_bytes	30	17661952	17743872	17743872
+warm	merge	nsh	30	0	idle_sampled_rss_bytes	30	17661952	17743872	17743872
+warm	merge	nsh	30	0	idle_cpu_ppm	30	0	0	504
+warm	merge	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	merge	nsh	30	0	git_total_us	30	2350	3449	3546
+warm	merge	nsh	30	0	recovery_us	0			
+warm	merge	nsh	30	0	tty_bytes	30	256	256	256
+warm	pipe	c	30	0	first_us	30	67468	75035	92726
+warm	pipe	c	30	0	response_us	0			
+warm	pipe	c	30	0	focus_diff_us	0			
+warm	pipe	c	30	0	peak_rss_bytes	30	5013504	5062656	5062656
+warm	pipe	c	30	0	startup_sampled_rss_bytes	30	3145728	3194880	3194880
+warm	pipe	c	30	0	action_sampled_rss_bytes	30	3162112	3211264	3211264
+warm	pipe	c	30	0	idle_sampled_rss_bytes	30	3162112	3211264	3211264
+warm	pipe	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	pipe	c	30	0	idle_tty_bytes	30	0	0	0
+warm	pipe	c	30	0	git_total_us	30	4764	6034	17226
+warm	pipe	c	30	0	recovery_us	30	11400	24329	26970
+warm	pipe	c	30	0	tty_bytes	30	278	278	278
+warm	pipe	legacy	30	30	first_us	0			
+warm	pipe	legacy	30	30	response_us	0			
+warm	pipe	legacy	30	30	focus_diff_us	0			
+warm	pipe	legacy	30	30	peak_rss_bytes	0			
+warm	pipe	legacy	30	30	startup_sampled_rss_bytes	0			
+warm	pipe	legacy	30	30	action_sampled_rss_bytes	0			
+warm	pipe	legacy	30	30	idle_sampled_rss_bytes	0			
+warm	pipe	legacy	30	30	idle_cpu_ppm	0			
+warm	pipe	legacy	30	30	idle_tty_bytes	0			
+warm	pipe	legacy	30	30	git_total_us	0			
+warm	pipe	legacy	30	30	recovery_us	0			
+warm	pipe	legacy	30	30	tty_bytes	0			
+warm	pipe	nsh	30	0	first_us	30	13641	21206	23341
+warm	pipe	nsh	30	0	response_us	0			
+warm	pipe	nsh	30	0	focus_diff_us	0			
+warm	pipe	nsh	30	0	peak_rss_bytes	30	17711104	17793024	17825792
+warm	pipe	nsh	30	0	startup_sampled_rss_bytes	30	17498112	17596416	17629184
+warm	pipe	nsh	30	0	action_sampled_rss_bytes	30	17498112	17596416	17629184
+warm	pipe	nsh	30	0	idle_sampled_rss_bytes	30	17498112	17596416	17629184
+warm	pipe	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	pipe	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	pipe	nsh	30	0	git_total_us	30	0	0	0
+warm	pipe	nsh	30	0	recovery_us	30	12078	17221	25213
+warm	pipe	nsh	30	0	tty_bytes	30	160	160	160
+warm	raw	c	30	0	first_us	30	120093	137858	142518
+warm	raw	c	30	0	response_us	0			
+warm	raw	c	30	0	focus_diff_us	0			
+warm	raw	c	30	0	peak_rss_bytes	30	4997120	5062656	5079040
+warm	raw	c	30	0	startup_sampled_rss_bytes	30	3407872	3473408	3473408
+warm	raw	c	30	0	action_sampled_rss_bytes	30	3407872	3473408	3473408
+warm	raw	c	30	0	idle_sampled_rss_bytes	30	3407872	3473408	3473408
+warm	raw	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	raw	c	30	0	idle_tty_bytes	30	0	0	0
+warm	raw	c	30	0	git_total_us	30	7761	9011	9519
+warm	raw	c	30	0	recovery_us	30	11403	18803	24420
+warm	raw	c	30	0	tty_bytes	30	355	355	355
+warm	raw	legacy	30	30	first_us	0			
+warm	raw	legacy	30	30	response_us	0			
+warm	raw	legacy	30	30	focus_diff_us	0			
+warm	raw	legacy	30	30	peak_rss_bytes	0			
+warm	raw	legacy	30	30	startup_sampled_rss_bytes	0			
+warm	raw	legacy	30	30	action_sampled_rss_bytes	0			
+warm	raw	legacy	30	30	idle_sampled_rss_bytes	0			
+warm	raw	legacy	30	30	idle_cpu_ppm	0			
+warm	raw	legacy	30	30	idle_tty_bytes	0			
+warm	raw	legacy	30	30	git_total_us	0			
+warm	raw	legacy	30	30	recovery_us	0			
+warm	raw	legacy	30	30	tty_bytes	0			
+warm	raw	nsh	30	0	first_us	30	13668	18099	20014
+warm	raw	nsh	30	0	response_us	0			
+warm	raw	nsh	30	0	focus_diff_us	0			
+warm	raw	nsh	30	0	peak_rss_bytes	30	17711104	17825792	17842176
+warm	raw	nsh	30	0	startup_sampled_rss_bytes	30	17530880	17645568	17661952
+warm	raw	nsh	30	0	action_sampled_rss_bytes	30	17530880	17645568	17661952
+warm	raw	nsh	30	0	idle_sampled_rss_bytes	30	17530880	17645568	17661952
+warm	raw	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	raw	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	raw	nsh	30	0	git_total_us	30	0	0	0
+warm	raw	nsh	30	0	recovery_us	30	12091	22874	24729
+warm	raw	nsh	30	0	tty_bytes	30	172	172	172
+warm	resize	c	30	0	first_us	30	98527	120612	122726
+warm	resize	c	30	0	response_us	30	446	531	583
+warm	resize	c	30	0	focus_diff_us	0			
+warm	resize	c	30	0	peak_rss_bytes	30	5750784	5799936	5799936
+warm	resize	c	30	0	startup_sampled_rss_bytes	30	3407872	3457024	3457024
+warm	resize	c	30	0	action_sampled_rss_bytes	30	3735552	3801088	3801088
+warm	resize	c	30	0	idle_sampled_rss_bytes	30	3735552	3801088	3801088
+warm	resize	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	resize	c	30	0	idle_tty_bytes	30	0	0	0
+warm	resize	c	30	0	git_total_us	30	15859	31202	31372
+warm	resize	c	30	0	recovery_us	0			
+warm	resize	c	30	0	tty_bytes	30	6557	6557	6557
+warm	resize	legacy	30	0	first_us	30	230451	290299	403482
+warm	resize	legacy	30	0	response_us	30	580	730	759
+warm	resize	legacy	30	0	focus_diff_us	0			
+warm	resize	legacy	30	0	peak_rss_bytes	30	5636096	5701632	5734400
+warm	resize	legacy	30	0	startup_sampled_rss_bytes	30	4816896	4980736	5079040
+warm	resize	legacy	30	0	action_sampled_rss_bytes	30	4898816	5095424	5210112
+warm	resize	legacy	30	0	idle_sampled_rss_bytes	30	4898816	5095424	5210112
+warm	resize	legacy	30	0	idle_cpu_ppm	30	339	529	579
+warm	resize	legacy	30	0	idle_tty_bytes	30	0	0	0
+warm	resize	legacy	30	0	git_total_us	30	34298	53208	94016
+warm	resize	legacy	30	0	recovery_us	0			
+warm	resize	legacy	30	0	tty_bytes	30	4550	4550	4550
+warm	resize	nsh	30	0	first_us	30	44091	64602	70125
+warm	resize	nsh	30	0	response_us	30	2376	2940	3464
+warm	resize	nsh	30	0	focus_diff_us	0			
+warm	resize	nsh	30	0	peak_rss_bytes	30	19398656	19496960	19546112
+warm	resize	nsh	30	0	startup_sampled_rss_bytes	30	18219008	18300928	18317312
+warm	resize	nsh	30	0	action_sampled_rss_bytes	30	19267584	19365888	19415040
+warm	resize	nsh	30	0	idle_sampled_rss_bytes	30	19267584	19365888	19415040
+warm	resize	nsh	30	0	idle_cpu_ppm	30	0	0	768
+warm	resize	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	resize	nsh	30	0	git_total_us	30	11662	32631	37543
+warm	resize	nsh	30	0	recovery_us	0			
+warm	resize	nsh	30	0	tty_bytes	30	2580	2580	2580
+warm	rev	c	30	0	first_us	30	141912	174045	577787
+warm	rev	c	30	0	response_us	0			
+warm	rev	c	30	0	focus_diff_us	0			
+warm	rev	c	30	0	peak_rss_bytes	30	5570560	5619712	5636096
+warm	rev	c	30	0	startup_sampled_rss_bytes	30	3407872	3473408	3473408
+warm	rev	c	30	0	action_sampled_rss_bytes	30	3407872	3473408	3473408
+warm	rev	c	30	0	idle_sampled_rss_bytes	30	3407872	3473408	3473408
+warm	rev	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	rev	c	30	0	idle_tty_bytes	30	0	0	0
+warm	rev	c	30	0	git_total_us	30	10086	11589	13392
+warm	rev	c	30	0	recovery_us	30	11467	23208	24786
+warm	rev	c	30	0	tty_bytes	30	348	348	348
+warm	rev	legacy	30	30	first_us	0			
+warm	rev	legacy	30	30	response_us	0			
+warm	rev	legacy	30	30	focus_diff_us	0			
+warm	rev	legacy	30	30	peak_rss_bytes	0			
+warm	rev	legacy	30	30	startup_sampled_rss_bytes	0			
+warm	rev	legacy	30	30	action_sampled_rss_bytes	0			
+warm	rev	legacy	30	30	idle_sampled_rss_bytes	0			
+warm	rev	legacy	30	30	idle_cpu_ppm	0			
+warm	rev	legacy	30	30	idle_tty_bytes	0			
+warm	rev	legacy	30	30	git_total_us	0			
+warm	rev	legacy	30	30	recovery_us	0			
+warm	rev	legacy	30	30	tty_bytes	0			
+warm	rev	nsh	30	0	first_us	30	32712	44134	59293
+warm	rev	nsh	30	0	response_us	0			
+warm	rev	nsh	30	0	focus_diff_us	0			
+warm	rev	nsh	30	0	peak_rss_bytes	30	17727488	17793024	17891328
+warm	rev	nsh	30	0	startup_sampled_rss_bytes	30	17530880	17612800	17694720
+warm	rev	nsh	30	0	action_sampled_rss_bytes	30	17530880	17612800	17694720
+warm	rev	nsh	30	0	idle_sampled_rss_bytes	30	17530880	17612800	17694720
+warm	rev	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	rev	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	rev	nsh	30	0	git_total_us	30	2040	3133	3228
+warm	rev	nsh	30	0	recovery_us	30	11694	23173	25653
+warm	rev	nsh	30	0	tty_bytes	30	172	172	172
+warm	small	c	30	0	first_us	30	86310	100641	102212
+warm	small	c	30	0	response_us	30	19434	22816	33011
+warm	small	c	30	0	focus_diff_us	0			
+warm	small	c	30	0	peak_rss_bytes	30	5799936	5881856	5898240
+warm	small	c	30	0	startup_sampled_rss_bytes	30	3391488	3440640	3457024
+warm	small	c	30	0	action_sampled_rss_bytes	30	3637248	3719168	3719168
+warm	small	c	30	0	idle_sampled_rss_bytes	30	3637248	3719168	3719168
+warm	small	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	small	c	30	0	idle_tty_bytes	30	0	0	0
+warm	small	c	30	0	git_total_us	30	11051	14349	15760
+warm	small	c	30	0	recovery_us	0			
+warm	small	c	30	0	tty_bytes	30	2176	2176	2176
+warm	small	legacy	30	0	first_us	30	204861	313722	474141
+warm	small	legacy	30	0	response_us	30	200268	264881	569884
+warm	small	legacy	30	0	focus_diff_us	0			
+warm	small	legacy	30	0	peak_rss_bytes	30	5685248	5767168	5767168
+warm	small	legacy	30	0	startup_sampled_rss_bytes	30	3522560	3604480	3620864
+warm	small	legacy	30	0	action_sampled_rss_bytes	30	3784704	3850240	3883008
+warm	small	legacy	30	0	idle_sampled_rss_bytes	30	3784704	3850240	3883008
+warm	small	legacy	30	0	idle_cpu_ppm	30	326	584	816
+warm	small	legacy	30	0	idle_tty_bytes	30	0	0	0
+warm	small	legacy	30	0	git_total_us	30	36528	63370	73036
+warm	small	legacy	30	0	recovery_us	0			
+warm	small	legacy	30	0	tty_bytes	30	2711	2711	2711
+warm	small	nsh	30	0	first_us	30	33302	39127	44126
+warm	small	nsh	30	0	response_us	30	20340	26690	54330
+warm	small	nsh	30	0	focus_diff_us	0			
+warm	small	nsh	30	0	peak_rss_bytes	30	18530304	18579456	18595840
+warm	small	nsh	30	0	startup_sampled_rss_bytes	30	17580032	17678336	17678336
+warm	small	nsh	30	0	action_sampled_rss_bytes	30	18366464	18415616	18432000
+warm	small	nsh	30	0	idle_sampled_rss_bytes	30	18366464	18415616	18432000
+warm	small	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	small	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	small	nsh	30	0	git_total_us	30	4896	6384	9486
+warm	small	nsh	30	0	recovery_us	0			
+warm	small	nsh	30	0	tty_bytes	30	1142	1142	1142
+warm	split	c	30	0	first_us	30	94824	107009	110810
+warm	split	c	30	0	response_us	30	20066	23985	25075
+warm	split	c	30	0	focus_diff_us	30	426	636	707
+warm	split	c	30	0	peak_rss_bytes	30	7159808	7208960	7208960
+warm	split	c	30	0	startup_sampled_rss_bytes	30	3407872	3473408	3473408
+warm	split	c	30	0	action_sampled_rss_bytes	30	4259840	4325376	4325376
+warm	split	c	30	0	idle_sampled_rss_bytes	30	4259840	4325376	4325376
+warm	split	c	30	0	idle_cpu_ppm	30	0	0	0
+warm	split	c	30	0	idle_tty_bytes	30	0	0	0
+warm	split	c	30	0	git_total_us	30	20264	23284	25135
+warm	split	c	30	0	recovery_us	0			
+warm	split	c	30	0	tty_bytes	30	6557	6583	6587
+warm	split	legacy	30	30	first_us	0			
+warm	split	legacy	30	30	response_us	0			
+warm	split	legacy	30	30	focus_diff_us	0			
+warm	split	legacy	30	30	peak_rss_bytes	0			
+warm	split	legacy	30	30	startup_sampled_rss_bytes	0			
+warm	split	legacy	30	30	action_sampled_rss_bytes	0			
+warm	split	legacy	30	30	idle_sampled_rss_bytes	0			
+warm	split	legacy	30	30	idle_cpu_ppm	0			
+warm	split	legacy	30	30	idle_tty_bytes	0			
+warm	split	legacy	30	30	git_total_us	0			
+warm	split	legacy	30	30	recovery_us	0			
+warm	split	legacy	30	30	tty_bytes	0			
+warm	split	nsh	30	0	first_us	30	42916	49447	55946
+warm	split	nsh	30	0	response_us	30	21805	26064	26324
+warm	split	nsh	30	0	focus_diff_us	30	6067	11713	15746
+warm	split	nsh	30	0	peak_rss_bytes	30	19824640	20037632	20054016
+warm	split	nsh	30	0	startup_sampled_rss_bytes	30	18202624	18284544	18300928
+warm	split	nsh	30	0	action_sampled_rss_bytes	30	19693568	19906560	19922944
+warm	split	nsh	30	0	idle_sampled_rss_bytes	30	19693568	19906560	19922944
+warm	split	nsh	30	0	idle_cpu_ppm	30	0	0	0
+warm	split	nsh	30	0	idle_tty_bytes	30	0	0	0
+warm	split	nsh	30	0	git_total_us	30	14998	17980	19924
+warm	split	nsh	30	0	recovery_us	0			
+warm	split	nsh	30	0	tty_bytes	30	3103	3128	3128
