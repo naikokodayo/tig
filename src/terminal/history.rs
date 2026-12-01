@@ -390,7 +390,7 @@ impl History {
         column: &cells::Column,
         output: &mut String,
         delimiter: &str,
-        viewport: usize,
+        (viewport, numbered): (usize, bool),
     ) {
         let Some((positions, title)) = self.columns.get(row) else {
             return;
@@ -435,7 +435,7 @@ impl History {
                     delimiter,
                 );
             } else {
-                cells::author_fit(value, column, width, output, delimiter, available);
+                cells::author_fit(value, column, width, output, delimiter, available, numbered);
             }
         }
     }
@@ -642,7 +642,7 @@ mod tests {
             100,
             &[b"date", b"author", b"commit-title"],
         ) {
-            history.display(0, &first, &column, &mut rendered, "~", 100);
+            history.display(0, &first, &column, &mut rendered, "~", (100, false));
         }
         assert_eq!(
             rendered,

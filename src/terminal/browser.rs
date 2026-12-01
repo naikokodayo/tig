@@ -666,6 +666,7 @@ impl PaneState {
         }
         if let Some(history) = &self.history {
             let mut text = String::new();
+            let mut numbered = false;
             for column in &self.columns {
                 match column.name.as_slice() {
                     b"id" => cells::field(
@@ -678,6 +679,7 @@ impl PaneState {
                         "",
                     ),
                     b"line-number" => {
+                        numbered = true;
                         let number = i + 1;
                         let interval = self.number_interval.unwrap_or(5);
                         let width = column
@@ -698,7 +700,7 @@ impl PaneState {
                         column,
                         &mut text,
                         &self.truncation,
-                        self.history_width,
+                        (self.history_width, numbered),
                     ),
                 }
             }
