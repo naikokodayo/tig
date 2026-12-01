@@ -113,7 +113,9 @@ impl Browser {
                 }
             };
         }
-        key.modifiers.remove(KeyModifiers::SHIFT);
+        if matches!(key.code, KeyCode::Char(_) | KeyCode::BackTab) {
+            key.modifiers.remove(KeyModifiers::SHIFT);
+        }
         self.command_keys
             .push(KeyEvent::new(key.code, key.modifiers));
         let scope = self.panes[self.focus].as_ref().unwrap().label;
@@ -161,9 +163,20 @@ impl Browser {
         let name = first.as_slice();
         let key = match name {
             b"quit" => return Ok(true),
+            b"view-help" => {
+                self.open_help();
+                return Ok(false);
+            }
+            b"view-close" | b"view-close-no-quit" | b"back" if self.help.is_some() => {
+                self.close_help();
+                return Ok(false);
+            }
             b"view-close" if self.closes_session() => return Ok(true),
             b"view-close-no-quit" if self.closes_session() => return Ok(false),
             b"view-refs" | b"view-reflog" | b"view-stash" => {
+                if self.help.is_some() {
+                    self.close_help();
+                }
                 let kind = match name {
                     b"view-refs" => references::Kind::Refs,
                     b"view-reflog" => references::Kind::Reflog,
@@ -177,11 +190,28 @@ impl Browser {
             }
             b"view-main" => KeyCode::Char('m'),
             b"view-log" => KeyCode::Char('l'),
+            b"view-status" => {
+                if self.help.is_some() {
+                    self.close_help();
+                }
+                self.open_status()?;
+                return Ok(false);
+            }
+            b"view-stage" => {
+                if self.help.is_some() {
+                    self.close_help();
+                }
+                self.show_stage(true)?;
+                return Ok(false);
+            }
             b"view-close" | b"view-close-no-quit" | b"back" => KeyCode::Char('q'),
             b"view-next" => KeyCode::Tab,
             b"maximize" => KeyCode::Char('O'),
             b"enter" => KeyCode::Enter,
             b"view-diff" => {
+                if self.help.is_some() {
+                    self.close_help();
+                }
                 if self.focus == 0 {
                     self.open_diff(true)?;
                 } else if self.panes[self.focus].as_ref().unwrap().format != Format::Diff
@@ -200,6 +230,9 @@ impl Browser {
                 return Ok(false);
             }
             b"view-blob" => {
+                if self.help.is_some() {
+                    self.close_help();
+                }
                 if self.panes[self.focus].as_ref().unwrap().format != Format::Blob {
                     self.selected_blob()?;
                 }
@@ -235,13 +268,15 @@ impl Browser {
             b"move-last-line" => KeyCode::End,
             b"move-half-page-up" | b"move-half-page-down" => {
                 let pane = self.panes[self.focus].as_ref().unwrap();
-                let count = usize::from(self.areas(area)[self.focus].height.saturating_sub(1)) / 2;
+                let reserved = if self.help.is_some() { 2 } else { 1 };
+                let count =
+                    usize::from(self.areas(area)[self.focus].height.saturating_sub(reserved)) / 2;
                 let next = if name == b"move-half-page-up" {
                     pane.position.saturating_sub(count)
                 } else {
                     pane.position.saturating_add(count)
                 };
-                self.select(next)?;
+                self.select(next, area)?;
                 return Ok(false);
             }
             b"search" | b"search-back" | b"prompt" => {
@@ -255,11 +290,14 @@ impl Browser {
                 return Ok(false);
             }
             b"find-next" | b"find-prev" => {
-                self.find(name == b"find-prev")?;
+                self.find(name == b"find-prev", area)?;
                 return Ok(false);
             }
             b"set" | b"bind" | b"color" => {
                 if self.config.set(&mut args.to_vec()) {
+                    if name == b"bind" && self.help.is_some() {
+                        self.refresh_help();
+                    }
                     if name == b"set"
                         && let Some(option) = args.get(1)
                     {
@@ -320,6 +358,15 @@ impl Browser {
                             Some(b"yes" | b"true" | b"1") => b"no".to_vec(),
                             Some(b"no" | b"false" | b"0") => b"yes".to_vec(),
                             None if option == b"wrap-lines" => b"yes".to_vec(),
+                            None if matches!(
+                                option.as_slice(),
+                                b"file-filter"
+                                    | b"status-show-untracked-files"
+                                    | b"status-show-untracked-dirs"
+                            ) =>
+                            {
+                                b"no".to_vec()
+                            }
                             _ => return Ok(false),
                         };
                         (option.clone(), value)
@@ -367,7 +414,7 @@ impl Browser {
             }
             _ => {
                 if let Ok(line) = std::str::from_utf8(name).unwrap_or("").parse::<usize>() {
-                    self.select(line.saturating_sub(1))?;
+                    self.select(line.saturating_sub(1), area)?;
                 }
                 return Ok(false);
             }
@@ -378,9 +425,15 @@ impl Browser {
 
     fn refresh_for_setting(&mut self, option: &[u8]) -> io::Result<()> {
         let pane = self.panes[self.focus].as_ref().unwrap();
-        if pane.format == Format::Diff
-            && matches!(pane.source, Source::Git { stdin: false, .. })
-            && matches!(option, b"diff-context" | b"diff-options" | b"mailmap")
+        if pane.label == "status"
+            && matches!(
+                option,
+                b"file-filter" | b"status-show-untracked-files" | b"status-show-untracked-dirs"
+            )
+            || pane.label == "stage" && matches!(option, b"diff-context" | b"diff-options")
+            || pane.format == Format::Diff
+                && matches!(pane.source, Source::Git { stdin: false, .. })
+                && matches!(option, b"diff-context" | b"diff-options" | b"mailmap")
         {
             self.refresh()?;
         } else if matches!(pane.label, "main" | "log")
@@ -406,10 +459,15 @@ impl Browser {
         self.panes[self.focus].as_mut().unwrap().status = message;
     }
 
-    fn select(&mut self, next: usize) -> io::Result<()> {
+    fn select(&mut self, next: usize, area: Rect) -> io::Result<()> {
+        let height = usize::from(self.areas(area)[self.focus].height.saturating_sub(2));
         let pane = self.panes[self.focus].as_mut().unwrap();
         pane.position = next.min(pane.rows.len().saturating_sub(1));
         pane.segment = 0;
+        if pane.label == "help" && (pane.position < pane.top || pane.position >= pane.top + height)
+        {
+            pane.top = pane.position.saturating_sub(height / 2);
+        }
         if self.focus == 0
             && self.panes[1]
                 .as_ref()
@@ -420,7 +478,7 @@ impl Browser {
         Ok(())
     }
 
-    fn search_input(&mut self, pattern: &[u8], backward: bool, _area: Rect) -> io::Result<bool> {
+    fn search_input(&mut self, pattern: &[u8], backward: bool, area: Rect) -> io::Result<bool> {
         if !pattern.is_empty() {
             let pattern = String::from_utf8_lossy(pattern);
             let insensitive = match self.config.value(b"ignore-case") {
@@ -439,11 +497,11 @@ impl Browser {
                 }
             }
         }
-        self.find(backward)?;
+        self.find(backward, area)?;
         Ok(false)
     }
 
-    fn find(&mut self, backward: bool) -> io::Result<()> {
+    fn find(&mut self, backward: bool, area: Rect) -> io::Result<()> {
         let pane = self.panes[self.focus].as_ref().unwrap();
         let Some(pattern) = &self.search else {
             self.report(Some("No previous search".into()));
@@ -474,7 +532,7 @@ impl Browser {
             });
         if let Some(index) = index {
             self.report(None);
-            self.select(index)?;
+            self.select(index, area)?;
         } else {
             self.report(Some(format!("No match found for '{}'", pattern.as_str())));
         }
@@ -535,6 +593,9 @@ impl Browser {
         };
         let pane = self.panes[self.focus].as_ref().unwrap();
         let origin = pane.patch.origin(pane.position);
+        let selected = self
+            .selected_change()
+            .and_then(|selection| selection.change.as_ref());
         let oid = pane
             .selected_oid()
             .or_else(|| pane.patch.commit_at(pane.position))
@@ -642,9 +703,9 @@ impl Browser {
                         .map_or(pane.position + 1, |(_, _, line)| line + 1)
                         .to_string()
                         .into(),
-                    b"file" => origin
-                        .as_ref()
-                        .map(|(_, path, _)| (*path).clone())
+                    b"file" => selected
+                        .map(|change| change.path.clone())
+                        .or_else(|| origin.as_ref().map(|(_, path, _)| (*path).clone()))
                         .or_else(|| pane.blob_path.clone())
                         .unwrap_or_default(),
                     b"text" => pane
@@ -661,7 +722,15 @@ impl Browser {
                             remote
                         }
                     }
-                    b"blob" | b"file_old" | b"stash" | b"status" | b"tag" => OsString::new(),
+                    b"file_old" => selected
+                        .map(|change| change.old_path.as_ref().unwrap_or(&change.path).clone())
+                        .unwrap_or_default(),
+                    b"status" => self
+                        .selected_change()
+                        .map(|selection| selection.title())
+                        .unwrap_or_default()
+                        .into(),
+                    b"blob" | b"stash" | b"tag" => OsString::new(),
                     _ => return None,
                 })
             });
@@ -805,11 +874,18 @@ impl Browser {
                     panes[i].extend(pane.visible_rows(width, height).map(|(_, text)| text));
                 }
                 panes[i].resize(height, String::new());
+                if pane.label == "help" {
+                    panes[i].push(pane.help_title(areas[i].width, height));
+                    continue;
+                }
                 let changes = (pane.format == Format::Diff)
                     .then(|| pane.patch.file_at(pane.position))
                     .flatten()
                     .map(|path| format!("Changes to '{}'", path.to_string_lossy()));
-                let reference = if let Some(changes) = &changes {
+                let status_title = pane.status_title();
+                let reference = if let Some(title) = status_title.as_deref() {
+                    title
+                } else if let Some(changes) = &changes {
                     changes.as_str()
                 } else if pane.label == "pager" {
                     self.command_title.as_deref().unwrap_or("")
@@ -848,7 +924,7 @@ impl Browser {
                 };
                 if pane.label == "refs" && position != 0 {
                     title.push_str(&format!(" - {label} {position} of {}", total - 1));
-                } else if total > 0 && pane.label != "refs" {
+                } else if total > 0 && pane.label != "refs" && pane.status_data.is_none() {
                     title.push_str(&format!(" - {label} {} of {total}", position + 1));
                 }
                 let percent = (top + height).min(total) * 100 / total.max(1);
@@ -889,7 +965,18 @@ impl Browser {
         } else {
             for (index, (pane, area)) in panes.iter().zip(areas).enumerate() {
                 for line in pane {
-                    writeln!(out, "{}", truncate(index, line, area.width).trim_end())?;
+                    let line = truncate(index, line, area.width);
+                    let trimmed = line.trim_end();
+                    let text = if trimmed.is_empty()
+                        && self.panes[index]
+                            .as_ref()
+                            .is_some_and(|pane| pane.label == "help")
+                    {
+                        " "
+                    } else {
+                        trimmed
+                    };
+                    writeln!(out, "{text}")?;
                 }
             }
         }

@@ -11,6 +11,7 @@ pub(super) type Scenario = (
 
 pub(super) fn scenario(name: &str) -> Option<Scenario> {
     let result: Scenario = match name {
+        "r04-cross" => (&["refs"], None, "All references", None),
         "r04-tags" => (&["refs", "--tags"], None, "r04-annotated", None),
         "r04-remotes" => (&["refs", "--remotes"], None, "origin/r04-remote", None),
         "r04-replace" => (&["refs", "--all"], None, "r04-other", None),
@@ -101,6 +102,34 @@ pub(super) fn refresh(session: &mut Session, repo: &Path, evidence: &Path) -> io
         format!("{} files byte-identical: {unchanged}\n", before.len()),
     )?;
     Ok(appeared && unchanged)
+}
+
+pub(super) fn cross(session: &mut Session, evidence: &Path) -> io::Result<bool> {
+    for (i, (keys, anchor)) in [
+        (b"h".as_slice(), "[help"),
+        (b":bind generic xy view-refs\r", "r, xy view-refs"),
+        (b"q", "All references"),
+        (b"s", "? untracked.txt"),
+        (b":4\r", "'staged.txt'"),
+        (b"\r", "+staged-preview"),
+        (b"h", "[help"),
+        (b"q", "+staged-preview"),
+        (b":view-reflog\r", "commit: main"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        session.master.write_all(keys)?;
+        let ready = session.anchor(Instant::now(), anchor)?.is_some();
+        fs::write(
+            evidence.join(format!("cross-{i}.screen")),
+            session.screen.screen().contents(),
+        )?;
+        if !ready {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn run(binary: &Path, evidence: &Path) -> io::Result<()> {

@@ -288,6 +288,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             if external.exit {
                 return screen.leave();
             }
+            app.refresh_status_after_command()?;
             let result = result.and_then(|message| {
                 if message.is_none() && !external.echo {
                     app.refresh_references_after_command()?;

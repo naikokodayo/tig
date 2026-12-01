@@ -320,3 +320,33 @@ fn drop_cancels_before_the_first_output_byte() {
         Err(mpsc::TryRecvError::Disconnected)
     ));
 }
+
+#[test]
+fn status_read_blocks_writes_from_git_filters() {
+    let base = Fixture::new();
+    base.init();
+    fs::write(base.0.join(".gitattributes"), b"tracked filter=r05\n").unwrap();
+    fs::write(base.0.join("tracked"), b"initial\n").unwrap();
+    base.git(&["add", "tracked"]);
+    fs::write(base.0.join("tracked"), b"changed and longer\n").unwrap();
+    base.git(&[
+        "config",
+        "filter.r05.clean",
+        "echo attempted >&2; echo unexpected > .git/write-probe; cat",
+    ]);
+    let ctx = Context::new(base.0.clone());
+    let index = fs::read(base.0.join(".git/index")).unwrap();
+    let output = ctx
+        .read_only_command(["diff", "--", "tracked"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("attempted") && stderr.contains("write-probe"),
+        "{stderr}"
+    );
+    assert!(!base.0.join(".git/write-probe").exists());
+    assert_eq!(fs::read(base.0.join(".git/index")).unwrap(), index);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("+changed and longer"));
+}

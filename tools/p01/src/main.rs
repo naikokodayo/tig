@@ -18,6 +18,7 @@ mod c03;
 mod history;
 mod r04;
 mod resources;
+mod status;
 
 const ROWS: u16 = 24;
 const COLS: u16 = 100;
@@ -331,6 +332,13 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         _ => "",
     };
     let (args, input, anchor, action): (&[&str], Option<Vec<u8>>, &str, _) = match scenario {
+        "r05" | "r05-bytes" => (&["status"], None, "? untracked.txt", None),
+        "r05-filter" => (
+            &["status", "--", "unstaged.txt"],
+            None,
+            "M unstaged.txt",
+            None,
+        ),
         "small" => (
             &[],
             None,
@@ -546,7 +554,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         None
     };
     let mut steps = true;
-    if scenario == "r04-refresh" {
+    if scenario == "r04-cross" {
+        steps = ready.is_some() && r04::cross(&mut session, evidence)?;
+    } else if scenario == "r04-refresh" {
         steps = ready.is_some() && r04::refresh(&mut session, repo, evidence)?;
     } else if matches!(scenario, "split" | "large-split") && response.is_some() {
         let (end, history_tail) = if scenario == "split" {
@@ -614,6 +624,8 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         )?;
         session.master.write_all(b"\r")?;
         steps &= session.anchor(Instant::now(), linked)?.is_some();
+    } else if scenario.starts_with("r05") {
+        steps &= status::steps(&mut session, scenario, evidence)?;
     } else if terminal_case {
         steps &= terminal_steps(&mut session, scenario, pid, &trace)?;
     } else if active_signal {
@@ -1028,9 +1040,20 @@ fn main() -> io::Result<()> {
     if args.first().is_some_and(|arg| arg == "--supervise") {
         return supervise(&args[1..]);
     }
+    if let [option, repo] = args.as_slice() {
+        if option == "--r05-fixture" {
+            return status::fixture(Path::new(repo));
+        }
+        if option == "--r05-byte-fixture" {
+            return status::byte_fixture(Path::new(repo));
+        }
+    }
     if let [option, binary, evidence] = args.as_slice() {
         if option == "--r04" {
             return r04::run(Path::new(binary), Path::new(evidence));
+        }
+        if option == "--r05-snapshot" {
+            return status::snapshot(Path::new(binary), Path::new(evidence));
         }
         if option == "--c03" {
             return c03::run(Path::new(binary), Path::new(evidence));
@@ -1038,7 +1061,7 @@ fn main() -> io::Result<()> {
     }
     let [binary, repo, evidence, scenario] = args.as_slice() else {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
-        eprintln!("       tig-pty-baseline --c03|--r04 BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot BIN NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;

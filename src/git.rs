@@ -2,7 +2,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io,
-    os::unix::ffi::OsStringExt,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -45,8 +45,40 @@ impl Context {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         forward_stdin: bool,
     ) -> Command {
-        let mut command = Command::new("git");
-        command.current_dir(&self.cwd).arg("--no-pager").args(args);
+        let mut command = self.git_process(Command::new("git"), forward_stdin);
+        command.args(args);
+        command
+    }
+
+    pub(crate) fn read_only_command(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Command {
+        let mut command = self.git_process(self.sandboxed_command("git"), false);
+        command
+            .args(["-c", "core.fsmonitor=false"])
+            .args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1");
+        command
+    }
+
+    fn sandboxed_command(&self, program: impl AsRef<OsStr>) -> Command {
+        // Git config can invoke filters and helpers even during a read.
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.args([
+            "-p",
+            r#"(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))"#,
+        ]);
+        command
+            .arg(program)
+            .current_dir(&self.cwd)
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn git_process(&self, mut command: Command, forward_stdin: bool) -> Command {
+        command.current_dir(&self.cwd).arg("--no-pager");
         command.stdin(if forward_stdin {
             Stdio::inherit()
         } else {
@@ -122,21 +154,48 @@ impl Context {
 
     /// Fresh reference snapshot. Git prohibits spaces and newlines in ref names.
     pub fn refs(&self) -> io::Result<Vec<Reference>> {
-        let output = self
-            .command(["show-ref", "--head", "--dereference"], false)
-            .output()?;
-        if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
+        let configured = std::env::var_os("TIG_LS_REMOTE").filter(|value| !value.is_empty());
+        let output = if let Some(value) = &configured {
+            let args = crate::config::words(value.as_bytes(), false)?;
+            let (program, args) = args
+                .split_first()
+                .ok_or_else(|| io::Error::other("Empty TIG_LS_REMOTE command"))?;
+            self.sandboxed_command(OsStr::from_bytes(program))
+                .args(args.iter().map(|arg| OsStr::from_bytes(arg)))
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .output()?
+        } else {
+            self.read_only_command(["show-ref", "--head", "--dereference"])
+                .output()?
+        };
+        if configured.is_none()
+            && output.status.code() == Some(1)
+            && output.stdout.is_empty()
+            && output.stderr.is_empty()
+        {
             return Ok(Vec::new());
         }
         checked(output)?
             .split_inclusive(|&byte| byte == b'\n')
             .map(|line| {
                 let line = line.strip_suffix(b"\n").unwrap_or(line);
-                let mut fields = line.splitn(2, |&byte| byte == b' ');
+                let mut fields = line.splitn(2, |&byte| matches!(byte, b' ' | b'\t'));
                 let oid = fields.next().unwrap();
                 let name = fields.next().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidData, "invalid Git ref record")
                 })?;
+                let name = name.trim_ascii_start();
+                if !matches!(oid.len(), 40 | 64)
+                    || !oid.iter().all(u8::is_ascii_hexdigit)
+                    || name.is_empty()
+                    || name.iter().any(u8::is_ascii_whitespace)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid Git ref record",
+                    ));
+                }
                 Ok(Reference {
                     oid: oid.to_vec(),
                     name: OsString::from_vec(name.to_vec()),

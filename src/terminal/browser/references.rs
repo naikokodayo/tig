@@ -32,7 +32,7 @@ struct Entry {
 }
 
 fn git(context: &Context, args: &[OsString]) -> io::Result<Vec<u8>> {
-    let output = context.command(args, false).output()?;
+    let output = context.read_only_command(args).output()?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -142,7 +142,7 @@ fn list(
         return Ok((title.into(), Vec::new()));
     }
     let symbolic = |args: &[&str]| -> io::Result<Vec<u8>> {
-        let output = context.command(args, false).output()?;
+        let output = context.read_only_command(args).output()?;
         Ok(output.stdout)
     };
     let head = symbolic(&["symbolic-ref", "-q", "HEAD"])?;
@@ -221,10 +221,14 @@ fn list(
                     !hidden("remote"),
                 )
             } else {
-                let short = name.strip_prefix(b"refs/").unwrap_or(name);
                 let show = name != b"refs/stash"
                     && !name.starts_with(b"refs/notes/")
                     && !name.starts_with(b"refs/prefetch/");
+                let short = if show {
+                    name
+                } else {
+                    name.strip_prefix(b"refs/").unwrap_or(name)
+                };
                 (
                     if name == b"HEAD" { 0 } else { 9 },
                     short,
@@ -567,9 +571,19 @@ impl Browser {
         args: Vec<OsString>,
         line: Option<usize>,
     ) -> io::Result<()> {
+        self.replace_references(kind, args, line, false)
+    }
+
+    fn replace_references(
+        &mut self,
+        kind: Kind,
+        args: Vec<OsString>,
+        line: Option<usize>,
+        preserve_key: bool,
+    ) -> io::Result<()> {
         let selection = self.panes[0]
             .as_ref()
-            .filter(|pane| line.is_some() && pane.label == kind.label())
+            .filter(|pane| preserve_key && pane.label == kind.label())
             .and_then(PaneState::reference_key);
         let references = References::read(&self.context, &self.config, kind, args)?;
         let mut pane = PaneState::new(kind.label(), Format::Text, Source::Input);
@@ -589,6 +603,7 @@ impl Browser {
         pane.center_reference = kind == Kind::Refs && line.is_some();
         pane.references = Some(references);
         self.panes = [Some(pane), None];
+        self.status_parent = None;
         self.focus = 0;
         self.zoom = false;
         self.linked_oid = None;
@@ -598,19 +613,28 @@ impl Browser {
 
     pub(in crate::terminal) fn refresh_references_after_command(&mut self) -> io::Result<()> {
         if self.config.value(b"refresh-mode") != Some(b"manual") {
-            self.refresh_references()?;
+            self.reload_references(false)?;
         }
         Ok(())
     }
 
     pub(super) fn refresh_references(&mut self) -> io::Result<bool> {
+        self.reload_references(true)
+    }
+
+    fn reload_references(&mut self, preserve_key: bool) -> io::Result<bool> {
         let pane = self.panes[self.focus].as_ref().unwrap();
         let Some(view) = &pane.references else {
             return Ok(false);
         };
         let linked = self.linked_oid.is_some();
         let previous = pane.top;
-        self.open_references(view.kind, view.args.clone(), Some(pane.position))?;
+        self.replace_references(
+            view.kind,
+            view.args.clone(),
+            Some(pane.position),
+            preserve_key,
+        )?;
         let pane = self.panes[0].as_mut().unwrap();
         pane.top = previous;
         pane.center_reference = false;
@@ -644,7 +668,7 @@ impl Browser {
         history.reference_history_revision = Some(revision);
         history.configure_reference_history(&self.config);
         if let Source::Git { args, .. } = &history.source {
-            history.command = Some(self.start(self.context.command(args, false))?);
+            history.command = Some(self.start(self.context.read_only_command(args))?);
         }
         self.panes[1] = Some(history);
         self.linked_oid = None;
