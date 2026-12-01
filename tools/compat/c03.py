@@ -78,7 +78,7 @@ def run(steps, config=None, stdin_script=False, redirected_input=None):
     os.close(fd)
     _, status = os.waitpid(pid, 0)
     assert os.waitstatus_to_exitcode(status) == 0, output
-    assert b"\x1b[?1049h" not in output, output
+    assert not output, output
 
 def save(name, view=False):
     return f":save-{'view' if view else 'display'} {root / name}\n"
@@ -92,6 +92,8 @@ for name in ["found", "previous"]:
     assert middle in (root / name).read_text()
 run(save("pager") + ":quit\n", redirected_input=b"pager input\n")
 assert (root / "pager").read_text().startswith("pager input\n")
+run(":!/bin/echo %(repo:head) %(repo:head-id) %(repo:is-inside-work-tree)\n" + save("repo-vars") + ":quit\n")
+assert (root / "repo-vars").read_text().startswith("main " + git("rev-parse", "HEAD") + " true\n")
 write = root / "confirmed"
 steps = f':exec ?/usr/bin/touch "{write}"\nn\n:quit\n'
 run(steps)
@@ -109,4 +111,4 @@ for name, location in [("legacy", home / ".tigrc"), ("xdg", home / ".config/tig/
     run("<F1>\n:quit\n")
     assert marker.is_file()
 
-print("focus yes/no, smart-case search, stdin script priority, separate pager, confirmation, options round-trip, and user config precedence passed")
+print("focus yes/no, smart-case search, stdin script priority, separate pager, repository variables, confirmation, options round-trip, and user config precedence passed")

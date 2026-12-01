@@ -397,21 +397,49 @@ impl Browser {
             .take_while(|&&byte| b"!@?<+>".contains(&byte))
             .count();
         let flags = &args[0][..prefix];
-        let root = self
-            .context
-            .discover()?
-            .and_then(|repo| repo.work_tree)
+        let repo = self.context.discover()?;
+        let root = repo
+            .as_ref()
+            .and_then(|repo| repo.work_tree.clone())
             .unwrap_or_else(|| self.context.cwd.clone());
+        let git_value = |args: &[&str]| {
+            self.context
+                .command(args, false)
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map_or_else(OsString::new, |mut output| {
+                    if output.stdout.last() == Some(&b'\n') {
+                        output.stdout.pop();
+                    }
+                    OsString::from_vec(output.stdout)
+                })
+        };
+        let upstream = || {
+            git_value(&[
+                "rev-parse",
+                "--abbrev-ref",
+                "--symbolic-full-name",
+                "@{upstream}",
+            ])
+        };
+        let remote = || {
+            let upstream = upstream();
+            let bytes = upstream.as_bytes();
+            OsString::from_vec(
+                bytes
+                    .split(|&byte| byte == b'/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_vec(),
+            )
+        };
         let pane = self.panes[self.focus].as_ref().unwrap();
         let oid = pane
             .selected_oid()
             .or(self.linked_oid.as_deref())
             .unwrap_or("HEAD");
-        let branch = self
-            .context
-            .command(["symbolic-ref", "--quiet", "--short", "HEAD"], false)
-            .output()?;
-        let branch = branch.stdout.strip_suffix(b"\n").unwrap_or(&branch.stdout);
+        let branch = git_value(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
         let cut = self
             .launch_args
             .iter()
@@ -488,7 +516,23 @@ impl Browser {
                             .join(&b' '),
                     ),
                     b"head" => "HEAD".into(),
-                    b"branch" | b"refname" => OsString::from_vec(branch.to_vec()),
+                    b"branch" | b"refname" | b"repo:head" => branch.clone(),
+                    b"repo:head-id" => git_value(&["rev-parse", "--verify", "HEAD"]),
+                    b"repo:upstream" => upstream(),
+                    b"repo:remote" => remote(),
+                    b"repo:cdup" => git_value(&["rev-parse", "--show-cdup"]),
+                    b"repo:exec-dir"
+                        if repo.as_ref().is_some_and(|repo| repo.work_tree.is_some()) =>
+                    {
+                        git_value(&["rev-parse", "--show-cdup"])
+                    }
+                    b"repo:exec-dir" => OsString::new(),
+                    b"repo:prefix" => git_value(&["rev-parse", "--show-prefix"]),
+                    b"repo:git-dir" => git_value(&["rev-parse", "--git-dir"]),
+                    b"repo:worktree" => git_value(&["config", "--get", "core.worktree"]),
+                    b"repo:is-inside-work-tree" => {
+                        git_value(&["rev-parse", "--is-inside-work-tree"])
+                    }
                     b"lineno" => (pane.position + 1).to_string().into(),
                     b"text" => pane
                         .rows
@@ -496,7 +540,14 @@ impl Browser {
                         .map_or("", |row| &row.text)
                         .into(),
                     b"directory" => ".".into(),
-                    b"remote" => "origin".into(),
+                    b"remote" => {
+                        let remote = remote();
+                        if remote.is_empty() {
+                            "origin".into()
+                        } else {
+                            remote
+                        }
+                    }
                     b"blob" | b"file" | b"file_old" | b"stash" | b"status" | b"tag" => {
                         OsString::new()
                     }

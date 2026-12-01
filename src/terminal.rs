@@ -64,10 +64,11 @@ impl Screen {
         }
         if self.display {
             execute!(self.terminal.backend_mut(), EnterAlternateScreen, Hide)?;
+            let size = self.terminal.size()?;
+            self.terminal
+                .resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
         }
-        let size = self.terminal.size()?;
-        self.terminal
-            .resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))
+        Ok(())
     }
 
     fn leave(&mut self) -> io::Result<()> {
