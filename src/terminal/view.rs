@@ -57,7 +57,7 @@ pub(super) fn clean(line: &str, tab_size: usize) -> String {
             ch if ch.is_control() => display.push('�'),
             ch => display.push(ch),
         }
-        column += 1;
+        column += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
     }
     display
 }

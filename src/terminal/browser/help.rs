@@ -362,7 +362,7 @@ mod tests {
             Arc::new(|| {}),
             config,
         )?;
-        browser.panes[1]
+        browser.panes[browser.focus]
             .as_mut()
             .unwrap()
             .line(b"original pager data");
@@ -394,7 +394,7 @@ mod tests {
             .iter()
             .any(|row| row.text.contains("<PageDown> move-page-down")));
         press(&mut browser, b"q")?;
-        let pager = browser.panes[1].as_ref().unwrap();
+        let pager = browser.panes[browser.focus].as_ref().unwrap();
         assert_eq!(pager.label, "pager");
         assert_eq!(pager.rows[0].text, "original pager data");
         assert_eq!(pager.position, 0);

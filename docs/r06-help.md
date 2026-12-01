@@ -23,3 +23,9 @@ GIT_CONFIG_NOSYSTEM=1 TEST_OPTS=verbose /usr/bin/script -q /dev/null \
 ```
 
 在 100×30 的真实 PTY 中，从隔离的一提交仓库按 `h`、`jjk` 后导出，帮助标题显示选中第 2 行。用提示符实时解绑 `<Hash>`、绑定 `xy !?@printf example` 并搜索，导出显示 `xy @?printf example`。按 `q` 返回，导出含原先选中的提交。最后按 `Q` 正常退出，前后的 `stty -g` 字符串一致。外部命令只验证帮助文案。发布级性能和全量差分仍由后续验收覆盖。
+
+## 合入生产基线
+
+合入含历史列和 R02 的 `83f6662f68d60b1198fb09926a2a2bd782f20a9a` 后，使用同一 Rust 工具链对 `aarch64-apple-darwin` 重新锁定构建并运行 16 条单测，全部通过。沿用上节配对命令，并追加 `test/script/comment-test test/main/search-test`。双方通过 14 条原断言，三个 help 夹具及两个历史夹具的 14 份实际屏幕逐字节一致。
+
+在隔离的两提交仓库内通过脚本和真实键盘分别打开 diff、搜索补丁行、打开 help 并关闭，返回的 diff 屏幕与打开帮助前逐字节一致。从 help 直接请求 diff 也显示相同补丁行。两轮均在真实 PTY 完成，退出前后终端属性一致。原 Rust PTY 驱动的 `c02-signal` 通过，SIGTERM 退出状态为 1，终端恢复和进程回收通过。证据保存在本机 `/tmp/tig-r06-merge.wHfsiB`。
