@@ -7,4 +7,4 @@
  - [Manual](doc/manual.adoc)
  - [Screenshots](https://www.flickr.com/photos/jonasfonseca/albums/72157614470764617)
  - Developer Documentation 
-   - [Testing](test/README.adoc)
+   - [Frozen test replay](docs/k02-replay.md)

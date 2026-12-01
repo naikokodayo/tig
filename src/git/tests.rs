@@ -320,3 +320,64 @@ fn drop_cancels_before_the_first_output_byte() {
         Err(mpsc::TryRecvError::Disconnected)
     ));
 }
+
+#[test]
+fn filtered_read_cancels_both_groups() {
+    let (send, receive) = mpsc::sync_channel(1);
+    let mut producer = Command::new("/bin/sh");
+    producer.args(["-c", "echo $$; exec /bin/sleep 30"]);
+    let mut filter = Command::new("/bin/sh");
+    filter.args(["-c", "read producer; echo $producer $$; exec /bin/sleep 30"]);
+    let process =
+        ReadProcess::spawn_filtered(9, Some(producer), filter, send, Arc::new(|| {})).unwrap();
+    let ReadEventKind::Batch(bytes) = receive.recv_timeout(Duration::from_secs(5)).unwrap().kind
+    else {
+        panic!("expected producer and filter PIDs");
+    };
+    let pids: Vec<libc::pid_t> = std::str::from_utf8(&bytes)
+        .unwrap()
+        .split_whitespace()
+        .map(|pid| pid.parse().unwrap())
+        .collect();
+    assert_eq!(pids.len(), 2);
+    for &pid in &pids {
+        // Each child leads a group; the filter additionally owns a separate session.
+        assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    }
+    assert_eq!(unsafe { libc::getsid(pids[1]) }, pids[1]);
+    drop(process);
+    for pid in pids {
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
+}
+
+#[test]
+fn status_read_blocks_writes_from_git_filters() {
+    let base = Fixture::new();
+    base.init();
+    fs::write(base.0.join(".gitattributes"), b"tracked filter=r05\n").unwrap();
+    fs::write(base.0.join("tracked"), b"initial\n").unwrap();
+    base.git(&["add", "tracked"]);
+    fs::write(base.0.join("tracked"), b"changed and longer\n").unwrap();
+    base.git(&[
+        "config",
+        "filter.r05.clean",
+        "echo attempted >&2; echo unexpected > .git/write-probe; cat",
+    ]);
+    let ctx = Context::new(base.0.clone());
+    let index = fs::read(base.0.join(".git/index")).unwrap();
+    let output = ctx
+        .read_only_command(["diff", "--", "tracked"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("attempted") && stderr.contains("write-probe"),
+        "{stderr}"
+    );
+    assert!(!base.0.join(".git/write-probe").exists());
+    assert_eq!(fs::read(base.0.join(".git/index")).unwrap(), index);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("+changed and longer"));
+}

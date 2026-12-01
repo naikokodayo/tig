@@ -1,0 +1,39 @@
+script	side	state	shell_exit	ok	fail	failed_assertions
+test/blob/wrap-lines-test	c	passed	0	1	0	none
+test/blob/wrap-lines-test	rust	failed	0	0	1	wrapped.screen
+test/diff/commit-title-wrap-test	c	passed	0	1	0	none
+test/diff/commit-title-wrap-test	rust	passed	0	1	0	none
+test/diff/diff-context-test	c	passed	0	10	0	none
+test/diff/diff-context-test	rust	failed	0	2	8	diff-u4.screen, diff-u5.screen, diff-u10.screen, diff-u8.screen, diff-u10-from-main.screen, diff-u4-from-main.screen, diff-u5-from-main.screen, diff-u8-from-main.screen
+test/diff/diff-highlight-color-test	c	skipped	0	0	0	none
+test/diff/diff-highlight-color-test	rust	skipped	0	0	0	none
+test/diff/diff-highlight-test	c	passed	0	6	0	none
+test/diff/diff-highlight-test	rust	failed	0	3	3	diff-highlight-true.screen, diff-highlight-custom.screen, diff-highlight-misconfigured.screen
+test/diff/diff-stat-split-test	c	passed	0	1	0	none
+test/diff/diff-stat-split-test	rust	failed	0	0	1	diff-stat.screen
+test/diff/diff-stat-test	c	passed	0	1	0	none
+test/diff/diff-stat-test	rust	passed	0	1	0	none
+test/diff/diff-stdin-test	c	passed	0	1	0	none
+test/diff/diff-stdin-test	rust	passed	0	1	0	none
+test/diff/diff-wdiff-context-test	c	passed	0	10	0	none
+test/diff/diff-wdiff-context-test	rust	failed	0	2	8	diff-u4.screen, diff-u5.screen, diff-u10.screen, diff-u8.screen, diff-u10-from-main.screen, diff-u4-from-main.screen, diff-u5-from-main.screen, diff-u8-from-main.screen
+test/diff/editor-test	c	passed	0	15	0	none
+test/diff/editor-test	rust	failed	0	7	8	default.screen, sub-directory.screen, sub-directory-diffstat.screen, mnemonic.screen, noprefix.screen, default-conflict.screen, noprefix-conflict.screen, editor.log
+test/diff/line-number-test	c	passed	0	1	0	none
+test/diff/line-number-test	rust	failed	0	0	1	added-line-number.screen
+test/diff/maximized-navigation-test	c	passed	0	5	0	none
+test/diff/maximized-navigation-test	rust	passed	0	5	0	none
+test/diff/open-after-split-test	c	passed	0	4	0	none
+test/diff/open-after-split-test	rust	passed	0	4	0	none
+test/diff/start-on-line-test	c	passed	0	1	0	none
+test/diff/start-on-line-test	rust	failed	0	0	1	position.screen
+test/diff/submodule-editor-diffstat-test	c	passed	0	3	0	none
+test/diff/submodule-editor-diffstat-test	rust	failed	0	1	2	diff.screen, editor.log
+test/diff/submodule-editor-test	c	passed	0	16	0	none
+test/diff/submodule-editor-test	rust	failed	0	8	8	default.screen, sub-directory.screen, sub-directory-diffstat.screen, mnemonic.screen, noprefix.screen, default-conflict.screen, noprefix-conflict.screen, editor.log
+test/diff/worktree-editor-test	c	passed	0	16	0	none
+test/diff/worktree-editor-test	rust	failed	0	8	8	default.screen, sub-directory.screen, sub-directory-diffstat.screen, mnemonic.screen, noprefix.screen, default-conflict.screen, noprefix-conflict.screen, editor.log
+test/diff/wrap-lines-test	c	passed	0	1	0	none
+test/diff/wrap-lines-test	rust	passed	0	1	0	none
+test/main/stdin-test	c	passed	0	1	0	none
+test/main/stdin-test	rust	failed	0	0	1	main-stdin.screen

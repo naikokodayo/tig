@@ -1,0 +1,47 @@
+# R01 · 主历史、拓扑图与 log
+
+行为基准为 Tig C `d0e095978f15f90f273cb3dc7c496d65d290afe6`。Rust 延续 C02 的 NSH 终端宿主和 C01 有界读取。主历史用 Git 的完整 OID、重写父节点、边界标记、作者和主题构造流式行，不等待 Git 退出。日期排序、拓扑排序和逆序交由 Git 执行。默认图采用拓扑排序，`--reverse` 和 `--follow` 按 C 行为禁用图。过滤参数及 `--` 后的路径保持字节及原相对次序。
+
+V1 和 V2 共用 Rust 图数据结构，分别更新各版本的列拓扑并输出对应的 UTF-8 或 ASCII 图形。设置 `main-view = date author commit-title:yes,graph=v1` 可选择 V1，将其改为 `graph=v2` 可选择 V2。设置 `line-graphics = ascii` 切换字符集。历史及 log 读取 `mailmap`、`commit-order` 和对应的视图选项，刷新会重新读取当前配置。[上游主历史](https://github.com/jonas/tig/blob/d0e095978f15f90f273cb3dc7c496d65d290afe6/src/main.c) · [图实现](../src/graph.rs) · [Rust 读取](../src/terminal/history.rs)
+
+`tig log` 保留 Git 的逐行文本输出，可从提交正文行打开该提交的 diff。主历史与 log 之间可用 `m`、`l` 切换。详情通过完整 OID 联动，主历史刷新仍按 OID 恢复选择。首次历史读取成功但实际零条时退出 1 并报告原 C 文本，Git 错误保留原诊断，取消和空刷新仍留在会话。
+
+## macOS arm64 验证
+
+使用 Apple Git 2.50.1、Rust 1.97.0 及锁定依赖。
+
+```sh
+export RUSTC="$(rustup which --toolchain 1.97.0 rustc)"
+export RUSTDOC="$(rustup which --toolchain 1.97.0 rustdoc)"
+cargo197="$(rustup which --toolchain 1.97.0 cargo)"
+"$cargo197" test --locked --offline --release --target aarch64-apple-darwin
+"$cargo197" build --locked --offline --release --target aarch64-apple-darwin --bins
+```
+
+- Rust 单测 12/12。新增覆盖配置中的 V1、逆序停图、原样传送 `--` 后的路径和 log 的提交识别。原分批、断行及选中项单测改用真实的新记录格式，仍覆盖跨批次 UTF-8、CRLF 和未终止行。
+- 两侧运行未修改的 `test/graph` 及 `test/graph/regression` 原框架脚本，将固定 C 或 Rust 的二进制放在独立 `PATH` 首位并通过 `/usr/bin/script -q /dev/null /bin/sh <test>` 提供控制终端。每侧 23 条 stdout 断言通过，原框架跳过 ASan 专属的 `gh-490-heap-buffer-overflow-test`。捕获相同 23 份 stdin，按原工具契约分别以 UTF-8 和 `--ascii` 比较 V2 输出，并在临时 C/Rust 工具中仅把初始化版本换成 V1 做相同比较，92 组逐字节一致。[原 C 工具](https://github.com/jonas/tig/blob/d0e095978f15f90f273cb3dc7c496d65d290afe6/test/tools/test-graph.c) · [Rust 工具](../src/bin/test-graph.rs)
+- 固定 C 在 `commit-order-edge-case`、`graph-argument`、`mailmap` 和 `filter-args` 原脚本上通过 11 条断言。Rust 生产入口的真实 PTY 语义检查对照这些夹具，覆盖同一合并历史的默认拓扑、日期与逆序、V1/V2、引用排除、`--no-merges`、路径过滤、`--follow`、映射及原始作者、选择后打开或更新 diff，以及 log 行与提交的对应关系。原主历史屏幕断言还要求 C 栏布局、标题、日期及引用装饰，保留给 K02。
+- 用有提交的原夹具运行 `tig HEAD -- does-not-exist`，确认底层 Git 成功且输出为空。C 和 Rust 都在真实 PTY 自动退出 1，打印 `tig: No revisions match the given arguments.`，退出前后的 termios 完全一致。Git shim 另测延迟后的成功结果、首批前取消、当前视图刷新为空及 Git 非零诊断。
+- 用 C02 的原 PTY 驱动复跑分栏、刷新、详情切换、取消及信号恢复。十万提交以 P04 同一 C 基线、夹具及 `large-history` 动作串行配对三组，C 和 Rust 的尾跳、退出及 termios 恢复都通过。实验与并行 Rust 构建重叠，首屏 C 为 1.78–3.69 秒，Rust 为 2.26–2.89 秒。这组诊断无法确认 P04 的冻结耗时预算；正式发布前需在空闲机器重跑。
+
+## C03 合入后的主历史列补验
+
+从 `5bbefa17844a8c382544bf863b8e2e3bc51251d3` 补齐默认主历史列。Git 在现有有界流中提供日期和引用，显示采用提交者时间及原时区偏移，`use-author=yes` 切换到作者时间。作者列随已载入的显示宽度对齐，分栏导出按终端单元格截断。当前分支、远程分支、标签和分离的 HEAD 分别使用 C 的默认定界符。搜索可命中默认列中的日期、作者及引用，所选提交仍用完整 OID 联动，NSH 以光标样式标记选中行。
+
+- macOS arm64 上按上节命令构建，通过 13 条 Rust 单测。固定 C 与 Rust 在独立 `PATH` 中以原脚本复跑 `script/comment-test` 和 `main/search-test`。双方均通过全部 9 条原断言，生成的 9 份屏幕文件逐字节相同。
+- Rust 图工具再次通过原有 23 条图断言。ASan 专属用例由原框架跳过。
+- 原 PTY 驱动的 `small` 和 `large-history` 均通过，后者显示首条并完整尾跳至第 100,000 条。另用 Git shim 写出首条后延迟关闭管道，验证首行在 Git 仍运行时已绘制，退出时回收进程。该轮只用于功能 smoke，发布性能门仍按 P04 的正式口径复跑。
+
+## 统一基线的管道与引用补验
+
+从 `ee3b7ca13b898e154e33f5bcba3b92afd41fed90` 复跑。主历史保留 `--no-walk` 与 `--stdin` 的 Git 参数语义，关闭该组合的拓扑图。主历史和 reflog 通过完整 OID 接入 R04 的同一只读引用快照与排序。显式设置的 `TIG_LS_REMOTE` 沿用 R04 的 argv 解析和沙箱。替换提交使用原 OID 和替换装饰，`main-view-id=yes` 显示短 ID。引用元数据独立于历史流，提交流继续按批次进入 NSH。
+
+- 固定 C 与锁定的 Rust 1.97 arm64 产物在独立 `PATH` 中分别运行原 `main/stdin-test`、`refs/filter-test`、`refs/replace-test`、`reflog/default-test`、`script/comment-test` 和 `main/search-test`。仅为夹具进程设置 `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=master`，使初始分支匹配原断言。每侧 15/15 原断言通过，其中 comment/search 的 9 份屏幕逐字节相同，其余 6 份中有 5 份仅空白不同。冻结 C 与 Rust 图工具各通过 23/23 原图断言，ASan 专属脚本仍由原框架跳过。
+- Rust 单测 23/23。原 PTY 驱动的小仓库和十万提交 smoke 通过，后者完整尾跳至 100,000 条。延迟 Git shim 确认首条在历史管道关闭前已绘制，退出后进程回收。此轮只覆盖上述差分和 smoke，正式发布门另行验证。
+
+## C03 列配置与 log 补验
+
+基于 `a2313325c5817227f179768e1a90b7326a5046a6`。主历史读取 C03 的列优先级，应用日期、作者、提交者与行号设置。管道 raw 历史保留够用的原始标识和时间字段，切换日期列时可重排已读取记录。引用格式、隐藏规则和选择同步到主历史打开的详情。log 默认使用 Git medium 格式，仍接受显式 pretty 选项。引用行按完整 OID 插入，分栏后统计宽度随 log 窗格更新。
+
+- 锁定的 Rust 1.97 macOS arm64 产物与固定 C 原样运行 11 个脚本。两侧各通过 36 条断言，覆盖 `main/date`、`main/default`、`tigrc/view-column`、`log/{pretty-format,start-on-line,diff-stat,submodule}`、`main/{pretty-raw,stdin,search}` 和 `script/comment`。comment/search 的 9 份屏幕逐字节一致。原脚本通过独立 `PATH` 和保持主端开启的 PTY 运行，避免测试驱动把 EOF 当作终端按键。
+- Rust 单测 28/28，C 和 Rust 图工具各通过 23/23 原图断言。ASan 专属脚本由原框架跳过。小仓库、首批前后 Git 进程检查以及十万提交完整尾跳 smoke 通过。正式发布验收未运行。
