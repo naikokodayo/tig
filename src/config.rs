@@ -50,7 +50,7 @@ impl Config {
             None => !config.file(Path::new("/usr/local/etc/tigrc"), cwd, 0)?,
         };
         if builtin {
-            config.read(include_bytes!("../tigrc"), cwd, 0)?;
+            config.read(include_bytes!("../tigrc"), Path::new("<built-in>"), cwd, 0)?;
         }
         if let Some(path) = env::var_os("TIGRC_USER") {
             if !path.is_empty() {
@@ -116,7 +116,7 @@ impl Config {
         }
         match fs::read(path) {
             Ok(bytes) => {
-                self.read(&bytes, cwd, depth)?;
+                self.read(&bytes, path, cwd, depth)?;
                 Ok(true)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -124,9 +124,9 @@ impl Config {
         }
     }
 
-    fn read(&mut self, bytes: &[u8], cwd: &Path, depth: usize) -> io::Result<()> {
+    fn read(&mut self, bytes: &[u8], origin: &Path, cwd: &Path, depth: usize) -> io::Result<()> {
         let mut line = Vec::new();
-        for part in bytes.split(|&byte| byte == b'\n') {
+        for (i, part) in bytes.split(|&byte| byte == b'\n').enumerate() {
             let part = part.trim_ascii_end();
             if let Some(part) = part.strip_suffix(b"\\")
                 && !part.trim_ascii_start().starts_with(b"#")
@@ -136,8 +136,15 @@ impl Config {
                 continue;
             }
             line.extend_from_slice(part);
-            let mut args = words(&line, true)?;
+            let args = words(&line, true);
             line.clear();
+            let mut args = match args {
+                Ok(args) => args,
+                Err(error) => {
+                    eprintln!("tig warning: {}:{}: {error}", origin.display(), i + 1);
+                    continue;
+                }
+            };
             match args.as_slice() {
                 [command, path] if command == b"source" => {
                     let path = home_path(OsStr::from_bytes(path), cwd);
@@ -159,10 +166,16 @@ impl Config {
 
     pub(crate) fn set(&mut self, args: &mut [Vec<u8>]) -> bool {
         match args {
-            [command, name, op, value @ ..] if command == b"set" && op == b"=" => {
+            [command, name, op, value @ ..]
+                if command == b"set" && op == b"=" && !value.is_empty() =>
+            {
+                normalize_option(name);
                 self.settings.insert(std::mem::take(name), value.to_vec());
             }
-            [command, name, op, value @ ..] if command == b"set" && op == b"+=" => {
+            [command, name, op, value @ ..]
+                if command == b"set" && op == b"+=" && !value.is_empty() =>
+            {
+                normalize_option(name);
                 self.settings
                     .entry(std::mem::take(name))
                     .or_default()
@@ -190,6 +203,18 @@ impl Config {
 
     pub(crate) fn value(&self, name: &[u8]) -> Option<&[u8]> {
         self.settings.get(name)?.first().map(Vec::as_slice)
+    }
+
+    pub(crate) fn enabled(&self, name: &[u8], default: bool) -> bool {
+        self.value(name)
+            .map_or(default, |value| matches!(value, b"yes" | b"true" | b"1"))
+    }
+
+    pub(crate) fn tab_size(&self) -> usize {
+        self.value(b"tab-size")
+            .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
+            .filter(|size| (1..=1024).contains(size))
+            .unwrap_or(8)
     }
 
     pub(crate) fn values(&self, name: &[u8]) -> &[Vec<u8>] {
@@ -285,6 +310,16 @@ impl Config {
             }
         }
         out.flush()
+    }
+}
+
+fn normalize_option(name: &mut [u8]) {
+    for byte in name {
+        *byte = if *byte == b'_' {
+            b'-'
+        } else {
+            byte.to_ascii_lowercase()
+        };
     }
 }
 
@@ -417,7 +452,7 @@ pub(crate) fn parse_keys(bytes: &[u8]) -> io::Result<Vec<KeyEvent>> {
 
 pub(crate) fn expand(
     arg: &[u8],
-    lookup: impl Fn(&[u8]) -> Option<OsString>,
+    mut lookup: impl FnMut(&[u8]) -> Option<OsString>,
 ) -> io::Result<OsString> {
     let mut result = Vec::new();
     let mut bytes = arg;

@@ -1,0 +1,685 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::config::{expand, home_path, words};
+use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+use std::{
+    ffi::OsStr,
+    io::Write,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::Path,
+    process::Stdio,
+};
+
+pub(in crate::terminal) struct External {
+    pub command: Command,
+    pub silent: bool,
+    pub echo: bool,
+    pub quick: bool,
+    pub exit: bool,
+}
+
+pub(super) enum Prompt {
+    Input(Vec<u8>),
+    Confirm(External),
+    Variable {
+        args: Vec<Vec<u8>>,
+        pager: bool,
+        answers: Vec<OsString>,
+        label: String,
+        input: String,
+    },
+}
+
+impl Browser {
+    pub(in crate::terminal) fn dispatch_key(
+        &mut self,
+        mut key: KeyEvent,
+        area: Rect,
+    ) -> io::Result<bool> {
+        if let Some(prompt) = self.prompt.take() {
+            return match prompt {
+                Prompt::Confirm(command) => {
+                    if key.code == KeyCode::Char('y') || key.code == KeyCode::Char('Y') {
+                        self.external = Some(command);
+                    }
+                    self.report(None);
+                    Ok(false)
+                }
+                Prompt::Variable {
+                    args,
+                    pager,
+                    mut answers,
+                    label,
+                    mut input,
+                } => {
+                    match key.code {
+                        KeyCode::Enter => {
+                            self.report(None);
+                            answers.push(input.into());
+                            self.prepare_external(&args, pager, answers)?;
+                            return Ok(false);
+                        }
+                        KeyCode::Esc => {
+                            self.report(None);
+                            return Ok(false);
+                        }
+                        KeyCode::Backspace => {
+                            input.pop();
+                        }
+                        KeyCode::Char(ch)
+                            if !key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                        {
+                            input.push(ch)
+                        }
+                        _ => {}
+                    }
+                    self.report(Some(format!("{label}{input}")));
+                    self.prompt = Some(Prompt::Variable {
+                        args,
+                        pager,
+                        answers,
+                        label,
+                        input,
+                    });
+                    Ok(false)
+                }
+                Prompt::Input(mut input) => {
+                    match key.code {
+                        KeyCode::Enter => {
+                            self.report(None);
+                            return self.command_line(&input, area);
+                        }
+                        KeyCode::Esc => {
+                            self.report(None);
+                            return Ok(false);
+                        }
+                        KeyCode::Backspace if input.len() > 1 => {
+                            while input.pop().is_some_and(|b| b & 0xc0 == 0x80) {}
+                        }
+                        KeyCode::Char(ch)
+                            if !key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                        {
+                            input.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                        }
+                        _ => {}
+                    }
+                    self.report(Some(String::from_utf8_lossy(&input).into_owned()));
+                    self.prompt = Some(Prompt::Input(input));
+                    Ok(false)
+                }
+            };
+        }
+        key.modifiers.remove(KeyModifiers::SHIFT);
+        self.command_keys
+            .push(KeyEvent::new(key.code, key.modifiers));
+        let scope = self.panes[self.focus].as_ref().unwrap().label;
+        let (request, pending) = self.config.binding(scope, &self.command_keys);
+        let request = request.map(<[_]>::to_vec);
+        if pending {
+            return Ok(false);
+        }
+        self.command_keys.clear();
+        if let Some(request) = request {
+            return self.request(&request, area);
+        }
+        if key.modifiers.is_empty()
+            && matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::BackTab | KeyCode::Char('Z')
+            )
+        {
+            self.key(key.code, area)?;
+        }
+        Ok(false)
+    }
+
+    pub(in crate::terminal) fn command_line(
+        &mut self,
+        line: &[u8],
+        area: Rect,
+    ) -> io::Result<bool> {
+        let input = line.strip_prefix(b":").unwrap_or(line);
+        if matches!(input.first(), Some(b'/' | b'?')) {
+            return self.search_input(&input[1..], input[0] == b'?', area);
+        }
+        let args = words(input, false)?;
+        if input.starts_with(b"!") && input.len() > 1 {
+            self.prepare_external(&args, true, Vec::new())?;
+            return Ok(false);
+        }
+        self.request(&args, area)
+    }
+
+    fn request(&mut self, args: &[Vec<u8>], area: Rect) -> io::Result<bool> {
+        let Some(first) = args.first() else {
+            return Ok(false);
+        };
+        let name = first.as_slice();
+        let key = match name {
+            b"quit" => return Ok(true),
+            b"view-close" if self.closes_session() => return Ok(true),
+            b"view-close-no-quit" if self.closes_session() => return Ok(false),
+            b"view-main" => KeyCode::Char('m'),
+            b"view-log" => KeyCode::Char('l'),
+            b"view-close" | b"view-close-no-quit" | b"back" => KeyCode::Char('q'),
+            b"view-next" => KeyCode::Tab,
+            b"maximize" => KeyCode::Char('O'),
+            b"enter" | b"view-diff" => KeyCode::Enter,
+            b"refresh" => KeyCode::Char('R'),
+            b"stop-loading" => KeyCode::Char('z'),
+            b"next" | b"move-down" => KeyCode::Down,
+            b"previous" | b"move-up" => KeyCode::Up,
+            b"move-page-up" => KeyCode::PageUp,
+            b"move-page-down" => KeyCode::PageDown,
+            b"move-first-line" => KeyCode::Home,
+            b"move-last-line" => KeyCode::End,
+            b"move-half-page-up" | b"move-half-page-down" => {
+                let pane = self.panes[self.focus].as_ref().unwrap();
+                let count = usize::from(self.areas(area)[self.focus].height.saturating_sub(1)) / 2;
+                let next = if name == b"move-half-page-up" {
+                    pane.position.saturating_sub(count)
+                } else {
+                    pane.position.saturating_add(count)
+                };
+                self.select(next)?;
+                return Ok(false);
+            }
+            b"search" | b"search-back" | b"prompt" => {
+                let prefix = match name {
+                    b"search" => b'/',
+                    b"search-back" => b'?',
+                    _ => b':',
+                };
+                self.prompt = Some(Prompt::Input(vec![prefix]));
+                self.report(Some(char::from(prefix).to_string()));
+                return Ok(false);
+            }
+            b"find-next" | b"find-prev" => {
+                self.find(name == b"find-prev")?;
+                return Ok(false);
+            }
+            b"set" | b"bind" | b"color" => {
+                if !self.config.set(&mut args.to_vec()) {
+                    self.report(Some("Invalid configuration command".into()));
+                }
+                return Ok(false);
+            }
+            b"exec" => {
+                if args.len() > 1 {
+                    self.prepare_external(&args[1..], false, Vec::new())?;
+                }
+                return Ok(false);
+            }
+            b"script" => {
+                self.requested_script = Some(
+                    args.get(1)
+                        .cloned()
+                        .map_or_else(OsString::new, OsString::from_vec),
+                );
+                return Ok(false);
+            }
+            b"toggle" => {
+                if let Some(option) = args.get(1) {
+                    let value = match self.config.value(option) {
+                        Some(b"yes") => b"no".to_vec(),
+                        Some(b"no") => b"yes".to_vec(),
+                        _ => return Ok(false),
+                    };
+                    self.config
+                        .set(&mut [b"set".to_vec(), option.clone(), b"=".to_vec(), value]);
+                }
+                return Ok(false);
+            }
+            b"save-display" | b"save-view" | b"save-options" => {
+                let default = match name {
+                    b"save-options" => b"tig-options.txt".as_slice(),
+                    b"save-view" => b"tig-view.txt".as_slice(),
+                    _ => b"tig-display.txt".as_slice(),
+                };
+                let path = args.get(1).map_or(default, Vec::as_slice);
+                let path = home_path(OsStr::from_bytes(path), &self.context.cwd);
+                let result = match name {
+                    b"save-options" => self.config.save(&path),
+                    b"save-view" => self.save_view(&path, area),
+                    _ => self.save_display(&path, area),
+                };
+                if let Err(error) = result {
+                    self.report(Some(error.to_string()));
+                }
+                return Ok(false);
+            }
+            [b':', rest @ ..] => {
+                let mut command = args.to_vec();
+                command[0] = rest.to_vec();
+                if matches!(rest.first(), Some(b'/' | b'?')) {
+                    let pattern = command.join(&b' ');
+                    return self.search_input(&pattern[1..], pattern[0] == b'?', area);
+                }
+                if rest.starts_with(b"!") {
+                    self.prepare_external(&command, true, Vec::new())?;
+                    return Ok(false);
+                }
+                return self.request(&command, area);
+            }
+            [b'!' | b'@' | b'?' | b'<' | b'+' | b'>', ..] => {
+                self.prepare_external(args, false, Vec::new())?;
+                return Ok(false);
+            }
+            _ => {
+                if let Ok(line) = std::str::from_utf8(name).unwrap_or("").parse::<usize>() {
+                    self.select(line.saturating_sub(1))?;
+                }
+                return Ok(false);
+            }
+        };
+        self.key(key, area)?;
+        Ok(false)
+    }
+
+    pub(in crate::terminal) fn report(&mut self, message: Option<String>) {
+        self.panes[self.focus].as_mut().unwrap().status = message;
+    }
+
+    fn select(&mut self, next: usize) -> io::Result<()> {
+        let pane = self.panes[self.focus].as_mut().unwrap();
+        pane.position = next.min(pane.rows.len().saturating_sub(1));
+        if self.focus == 0 && self.panes[1].is_some() {
+            self.open_diff(false)?;
+        }
+        Ok(())
+    }
+
+    fn search_input(&mut self, pattern: &[u8], backward: bool, _area: Rect) -> io::Result<bool> {
+        if !pattern.is_empty() {
+            let pattern = String::from_utf8_lossy(pattern);
+            let insensitive = match self.config.value(b"ignore-case") {
+                Some(b"yes" | b"true" | b"1") => true,
+                Some(b"smart-case") => !pattern.chars().any(char::is_uppercase),
+                _ => false,
+            };
+            match regex::RegexBuilder::new(&pattern)
+                .case_insensitive(insensitive)
+                .build()
+            {
+                Ok(regex) => self.search = Some(regex),
+                Err(error) => {
+                    self.report(Some(error.to_string()));
+                    return Ok(false);
+                }
+            }
+        }
+        self.find(backward)?;
+        Ok(false)
+    }
+
+    fn find(&mut self, backward: bool) -> io::Result<()> {
+        let pane = self.panes[self.focus].as_ref().unwrap();
+        let Some(pattern) = &self.search else {
+            self.report(Some("No previous search".into()));
+            return Ok(());
+        };
+        let length = pane.rows.len();
+        let span = if self.config.enabled(b"wrap-search", true) {
+            length
+        } else if backward {
+            pane.position
+        } else {
+            length.saturating_sub(pane.position + 1)
+        };
+        let index = (1..=span)
+            .map(|step| {
+                if backward {
+                    (pane.position + length - step) % length
+                } else {
+                    (pane.position + step) % length
+                }
+            })
+            .find(|&i| {
+                pattern.is_match(&pane.rows[i].text)
+                    || pane.rows[i]
+                        .oid
+                        .as_deref()
+                        .is_some_and(|oid| pattern.is_match(oid))
+            });
+        if let Some(index) = index {
+            self.report(None);
+            self.select(index)?;
+        } else {
+            self.report(Some(format!("No match found for '{}'", pattern.as_str())));
+        }
+        Ok(())
+    }
+
+    fn prepare_external(
+        &mut self,
+        args: &[Vec<u8>],
+        pager: bool,
+        answers: Vec<OsString>,
+    ) -> io::Result<()> {
+        if args.is_empty() || args[0].is_empty() || !b"!@?<+>".contains(&args[0][0]) {
+            self.report(Some("Invalid external command flags".into()));
+            return Ok(());
+        }
+        let prefix = args[0]
+            .iter()
+            .take_while(|&&byte| b"!@?<+>".contains(&byte))
+            .count();
+        let flags = &args[0][..prefix];
+        let root = self
+            .context
+            .discover()?
+            .and_then(|repo| repo.work_tree)
+            .unwrap_or_else(|| self.context.cwd.clone());
+        let pane = self.panes[self.focus].as_ref().unwrap();
+        let oid = pane
+            .selected_oid()
+            .or(self.linked_oid.as_deref())
+            .unwrap_or("HEAD");
+        let branch = self
+            .context
+            .command(["symbolic-ref", "--quiet", "--short", "HEAD"], false)
+            .output()?;
+        let branch = branch.stdout.strip_suffix(b"\n").unwrap_or(&branch.stdout);
+        let cut = self
+            .launch_args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(self.launch_args.len());
+        let (revs, files) = self.launch_args.split_at(cut);
+        let files = files.get(1..).unwrap_or_default();
+        let mut expanded = Vec::new();
+        let mut used_answers = answers.iter();
+        let mut pending = None;
+        for arg in std::iter::once(&args[0][prefix..])
+            .filter(|arg| !arg.is_empty())
+            .chain(args[1..].iter().map(Vec::as_slice))
+        {
+            let option = match arg {
+                b"%(diffargs)" => Some(b"diff-options".as_slice()),
+                b"%(blameargs)" => Some(b"blame-options".as_slice()),
+                b"%(logargs)" => Some(b"log-options".as_slice()),
+                b"%(mainargs)" => Some(b"main-options".as_slice()),
+                _ => None,
+            };
+            if let Some(option) = option {
+                expanded.extend(
+                    self.config
+                        .values(option)
+                        .iter()
+                        .cloned()
+                        .map(OsString::from_vec),
+                );
+                continue;
+            }
+            match arg {
+                b"%(revargs)" => {
+                    if revs.is_empty() {
+                        expanded.push(OsString::new())
+                    } else {
+                        expanded.extend_from_slice(revs)
+                    }
+                }
+                b"%(fileargs)" => {
+                    if files.is_empty() {
+                        expanded.push(OsString::new())
+                    } else {
+                        expanded.extend_from_slice(files)
+                    }
+                }
+                b"%(cmdlineargs)" => expanded.extend_from_slice(&self.launch_args),
+                _ => {}
+            }
+            if matches!(arg, b"%(revargs)" | b"%(fileargs)" | b"%(cmdlineargs)") {
+                continue;
+            }
+            let result = expand(arg, |name| {
+                if let Some(label) = name.strip_prefix(b"prompt") {
+                    if let Some(answer) = used_answers.next() {
+                        return Some(answer.clone());
+                    }
+                    pending = Some(String::from_utf8_lossy(label.trim_ascii_start()).into_owned());
+                    return None;
+                }
+                Some(match name {
+                    b"commit" | b"ref" => oid.into(),
+                    b"revargs" => OsString::from_vec(
+                        revs.iter()
+                            .map(|arg| arg.as_bytes())
+                            .collect::<Vec<_>>()
+                            .join(&b' '),
+                    ),
+                    b"fileargs" => OsString::from_vec(
+                        files
+                            .iter()
+                            .map(|arg| arg.as_bytes())
+                            .collect::<Vec<_>>()
+                            .join(&b' '),
+                    ),
+                    b"head" => "HEAD".into(),
+                    b"branch" | b"refname" => OsString::from_vec(branch.to_vec()),
+                    b"lineno" => (pane.position + 1).to_string().into(),
+                    b"text" => pane
+                        .rows
+                        .get(pane.position)
+                        .map_or("", |row| &row.text)
+                        .into(),
+                    b"directory" => ".".into(),
+                    b"remote" => "origin".into(),
+                    b"blob" | b"file" | b"file_old" | b"stash" | b"status" | b"tag" => {
+                        OsString::new()
+                    }
+                    _ => return None,
+                })
+            });
+            if let Some(label) = pending.take() {
+                let label = if label.is_empty() {
+                    "Command argument: ".into()
+                } else {
+                    label
+                };
+                self.report(Some(label.clone()));
+                self.prompt = Some(Prompt::Variable {
+                    args: args.to_vec(),
+                    pager,
+                    answers,
+                    label,
+                    input: String::new(),
+                });
+                return Ok(());
+            }
+            match result {
+                Ok(value) => expanded.push(value),
+                Err(error) => {
+                    self.report(Some(error.to_string()));
+                    return Ok(());
+                }
+            }
+        }
+        let Some(program) = expanded.first() else {
+            return Ok(());
+        };
+        let mut command = Command::new(program);
+        command.args(&expanded[1..]).current_dir(root);
+        if pager {
+            command.stdin(Stdio::null());
+            let mut pane = PaneState::new("pager", Format::Text, Source::Input);
+            pane.command = Some(self.start(command)?);
+            self.command_title = Some(
+                expanded
+                    .iter()
+                    .map(|arg| arg.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            self.panes[1] = Some(pane);
+            self.focus = 1;
+            self.zoom = self.panes[0].is_some();
+            return Ok(());
+        }
+        let external = External {
+            command,
+            silent: flags.contains(&b'@'),
+            echo: flags.contains(&b'+'),
+            quick: flags.contains(&b'>'),
+            exit: flags.contains(&b'<'),
+        };
+        if flags.contains(&b'?') {
+            self.report(Some(format!("Run {:?}? [y/N]", expanded)));
+            self.prompt = Some(Prompt::Confirm(external));
+        } else {
+            self.external = Some(external);
+        }
+        Ok(())
+    }
+
+    fn save_view(&self, path: &Path, area: Rect) -> io::Result<()> {
+        let pane = self.panes[self.focus].as_ref().unwrap();
+        let area = self.areas(export_area(area))[self.focus];
+        let mut out = io::BufWriter::new(File::create(path)?);
+        writeln!(out, "View: {}", pane.label)?;
+        if self.focus == 1
+            && let Some(parent) = &self.panes[0]
+        {
+            writeln!(out, "Prev: {0}\nParent: {0}", parent.label)?;
+        }
+        writeln!(
+            out,
+            "Ref: {}",
+            pane.selected_oid()
+                .or(self.linked_oid.as_deref())
+                .unwrap_or("")
+        )?;
+        writeln!(
+            out,
+            "Dimensions: height={} width={}",
+            area.height.saturating_sub(1),
+            area.width
+        )?;
+        writeln!(
+            out,
+            "Position: offset={} column=0 lineno={}",
+            pane.top, pane.position
+        )?;
+        for (i, row) in pane.rows.iter().enumerate() {
+            let kind = if row.oid.is_some() {
+                "commit"
+            } else {
+                "default"
+            };
+            writeln!(
+                out,
+                "line[{i:3}] type={kind} selected={}",
+                u8::from(i == pane.position)
+            )?;
+            writeln!(out, "line[{i:3}] cells=1 text=[{}]", row.text)?;
+        }
+        out.flush()
+    }
+
+    fn save_display(&mut self, path: &Path, area: Rect) -> io::Result<()> {
+        let mut out = io::BufWriter::new(File::create(path)?);
+        let areas = self.areas(export_area(area));
+        let mut panes = [Vec::new(), Vec::new()];
+        for (i, pane) in self.panes.iter_mut().enumerate() {
+            if let Some(pane) = pane
+                && !areas[i].is_empty()
+            {
+                let height = usize::from(areas[i].height.saturating_sub(1));
+                pane.top = pane
+                    .top
+                    .min(pane.position)
+                    .max((pane.position + 1).saturating_sub(height));
+                panes[i].extend(
+                    pane.rows
+                        .iter()
+                        .skip(pane.top)
+                        .take(height)
+                        .map(|row| clean(&row.text, self.config.tab_size())),
+                );
+                panes[i].resize(height, String::new());
+                let reference = if pane.label == "pager" {
+                    self.command_title.as_deref().unwrap_or("")
+                } else {
+                    pane.selected_oid()
+                        .or(self.linked_oid.as_deref())
+                        .unwrap_or("")
+                };
+                let label = if pane.label == "main" {
+                    "commit"
+                } else {
+                    "line"
+                };
+                let mut title = format!("[{}]", pane.label);
+                if !reference.is_empty() {
+                    title.push_str(&format!(" {reference}"));
+                }
+                if !pane.rows.is_empty() {
+                    title.push_str(&format!(
+                        " - {label} {} of {}",
+                        pane.position + 1,
+                        pane.rows.len()
+                    ));
+                }
+                let percent =
+                    (pane.top + height).min(pane.rows.len()) * 100 / pane.rows.len().max(1);
+                let percent = format!(" {percent}%");
+                let width = usize::from(areas[i].width).saturating_sub(percent.len());
+                let title = title.chars().take(width).collect::<String>();
+                panes[i].push(format!("{title:<width$}{percent}"));
+            }
+        }
+        let truncate =
+            |line: &str, width: u16| line.chars().take(usize::from(width)).collect::<String>();
+        if areas[1].x > areas[0].x {
+            for (left, right) in panes[0].iter().zip(&panes[1]) {
+                let width = usize::from(areas[0].width);
+                writeln!(
+                    out,
+                    "{:<width$}|{}",
+                    truncate(left, areas[0].width),
+                    truncate(right, areas[1].width.saturating_sub(1)).trim_end()
+                )?;
+            }
+        } else {
+            for (pane, area) in panes.iter().zip(areas) {
+                for line in pane {
+                    writeln!(out, "{}", truncate(line, area.width).trim_end())?;
+                }
+            }
+        }
+        out.flush()
+    }
+}
+
+fn export_area(area: Rect) -> Rect {
+    Rect {
+        height: area.height.saturating_sub(1),
+        ..area
+    }
+}
+
+impl External {
+    pub(in crate::terminal) fn run(&mut self, script: bool) -> io::Result<Option<String>> {
+        if self.echo {
+            let output = self.command.stdin(Stdio::null()).output()?;
+            let text = if output.stdout.is_empty() {
+                &output.stderr
+            } else {
+                &output.stdout
+            };
+            return Ok(Some(String::from_utf8_lossy(text).trim_end().into()));
+        }
+        if script || self.silent {
+            self.command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        }
+        let status = self.command.status()?;
+        Ok((!status.success()).then(|| format!("Command failed ({status})")))
+    }
+}

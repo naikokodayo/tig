@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use nsh_core::{prelude::*, JsonValue};
-use nsh_platform_tui::{AppView, Input, Modifiers};
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use nsh_platform_tui::AppView;
+use ratatui::crossterm::event::KeyCode;
 use std::io;
 
 #[component]
@@ -43,14 +43,21 @@ pub(super) fn move_to(key: KeyCode, pos: usize, page: usize, last: usize) -> usi
     }
 }
 
-pub(super) fn clean(line: &str) -> String {
+pub(super) fn clean(line: &str, tab_size: usize) -> String {
     let mut display = String::with_capacity(line.len());
+    let mut column = 0;
     for ch in line.chars() {
         match ch {
-            '\t' => display.push_str("    "),
+            '\t' => {
+                let spaces = tab_size - column % tab_size;
+                display.extend(std::iter::repeat_n(' ', spaces));
+                column += spaces;
+                continue;
+            }
             ch if ch.is_control() => display.push('�'),
             ch => display.push(ch),
         }
+        column += 1;
     }
     display
 }
@@ -78,45 +85,4 @@ pub(super) fn send_lines(
             ),
         )
         .map_err(io::Error::other)
-}
-
-pub(super) fn forward(view: &mut AppView, key: KeyEvent) {
-    let name = match key.code {
-        KeyCode::Char(c) => c.to_string(),
-        KeyCode::F(n) => format!("F{n}"),
-        KeyCode::Enter => "Enter".into(),
-        KeyCode::Esc => "Escape".into(),
-        KeyCode::Backspace => "Backspace".into(),
-        KeyCode::Tab | KeyCode::BackTab => "Tab".into(),
-        KeyCode::Left => "ArrowLeft".into(),
-        KeyCode::Right => "ArrowRight".into(),
-        KeyCode::Up => "ArrowUp".into(),
-        KeyCode::Down => "ArrowDown".into(),
-        KeyCode::Home => "Home".into(),
-        KeyCode::End => "End".into(),
-        KeyCode::PageUp => "PageUp".into(),
-        KeyCode::PageDown => "PageDown".into(),
-        KeyCode::Delete => "Delete".into(),
-        _ => return,
-    };
-    let modifiers = Modifiers {
-        ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
-        shift: key.modifiers.contains(KeyModifiers::SHIFT),
-        alt: key.modifiers.contains(KeyModifiers::ALT),
-        cmd: key.modifiers.contains(KeyModifiers::SUPER),
-        ..Modifiers::default()
-    };
-    let input = if key.kind == KeyEventKind::Repeat {
-        Input::KeyRepeat {
-            key: name,
-            modifiers,
-        }
-    } else {
-        Input::Key {
-            key: name,
-            modifiers,
-            release: key.kind == KeyEventKind::Release,
-        }
-    };
-    view.handle(input);
 }

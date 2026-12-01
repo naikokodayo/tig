@@ -3,6 +3,7 @@
 compile_error!("tig requires Apple Silicon macOS");
 
 mod cli;
+mod config;
 mod git;
 mod terminal;
 
@@ -12,8 +13,12 @@ use std::{
 };
 
 fn run() -> io::Result<()> {
-    let launch = cli::parse(std::env::args_os().skip(1), io::stdin().is_terminal())
-        .map_err(io::Error::other)?;
+    let launch = cli::parse(
+        std::env::args_os().skip(1),
+        io::stdin().is_terminal()
+            || std::env::var_os("TIG_SCRIPT").is_some_and(|path| path.is_empty()),
+    )
+    .map_err(io::Error::other)?;
     let context = launch.context(&std::env::current_dir()?)?;
     match launch.view {
         cli::View::Help => {

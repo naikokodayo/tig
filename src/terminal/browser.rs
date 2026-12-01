@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod requests;
+pub(super) use requests::External;
+
 use super::view::{clean, move_to, send_lines};
 use crate::{
     cli::{Launch, StdinRoute, View},
+    config::Config,
     git::{Context, ReadEvent, ReadEventKind, ReadProcess},
 };
 use nsh_platform_tui::AppView;
@@ -193,7 +197,13 @@ impl PaneState {
         self.rows.get(self.position)?.oid.as_deref()
     }
 
-    fn update(&mut self, view: &mut AppView, focused: bool, area: Rect) -> io::Result<()> {
+    fn update(
+        &mut self,
+        view: &mut AppView,
+        focused: bool,
+        area: Rect,
+        tab_size: usize,
+    ) -> io::Result<()> {
         let visible = usize::from(area.height.saturating_sub(1))
             .saturating_sub(usize::from(self.status.is_some()));
         self.top = self.top.min(self.position);
@@ -212,12 +222,12 @@ impl PaneState {
                     format!(
                         "{marker} {} {}",
                         oid.get(..7).unwrap_or(oid),
-                        clean(&row.text)
+                        clean(&row.text, tab_size)
                     )
                 }
-                None => clean(&row.text),
+                None => clean(&row.text, tab_size),
             });
-        let report = self.status.iter().map(|status| clean(status));
+        let report = self.status.iter().map(|status| clean(status, tab_size));
         send_lines(
             view,
             self.label,
@@ -239,6 +249,14 @@ pub(super) struct Browser {
     sender: SyncSender<ReadEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
     next_id: u64,
+    pub(super) config: Config,
+    launch_args: Vec<OsString>,
+    command_keys: Vec<ratatui::crossterm::event::KeyEvent>,
+    prompt: Option<requests::Prompt>,
+    command_title: Option<String>,
+    pub(super) requested_script: Option<OsString>,
+    search: Option<regex::Regex>,
+    pub(super) external: Option<External>,
 }
 
 fn git_source(args: &[&str], extra: Vec<OsString>, stdin: bool) -> Source {
@@ -253,7 +271,9 @@ impl Browser {
         launch: Launch,
         context: Context,
         wake: Arc<dyn Fn() + Send + Sync>,
+        config: Config,
     ) -> io::Result<Self> {
+        let launch_args = launch.args.clone();
         let forward = launch.stdin == StdinRoute::Git;
         let (label, format, source) = match (launch.view, launch.stdin) {
             (_, StdinRoute::Pager) | (View::Pager, _) => ("pager", Format::Text, Source::Input),
@@ -293,6 +313,14 @@ impl Browser {
             sender,
             wake,
             next_id: 0,
+            config,
+            launch_args,
+            command_keys: Vec::new(),
+            prompt: None,
+            command_title: None,
+            requested_script: None,
+            search: None,
+            external: None,
         };
         match &pane.source {
             Source::Input => {
@@ -387,6 +415,7 @@ impl Browser {
     }
 
     fn open_diff(&mut self, focus: bool) -> io::Result<()> {
+        let focus_child = self.config.enabled(b"focus-child", true);
         if let Some(oid) = self.panes[0].as_ref().and_then(PaneState::selected_oid) {
             let oid = oid.to_owned();
             if !focus && self.linked_oid.as_deref() == Some(&oid) {
@@ -403,7 +432,7 @@ impl Browser {
             pane.command = Some(self.start(command)?);
             self.linked_oid = Some(oid);
             self.panes[1] = Some(pane);
-            if focus {
+            if focus && focus_child {
                 self.focus = 1;
                 self.zoom = false;
             }
@@ -436,6 +465,11 @@ impl Browser {
 
     pub(super) fn key(&mut self, key: KeyCode, area: Rect) -> io::Result<bool> {
         match key {
+            KeyCode::Char('m') if self.panes[0].is_some() => {
+                self.panes[1] = None;
+                self.focus = 0;
+                self.zoom = false;
+            }
             KeyCode::Tab | KeyCode::BackTab
                 if self.panes.iter().all(Option::is_some) && !self.zoom =>
             {
@@ -510,11 +544,38 @@ impl Browser {
             panes[self.focus] = area;
             return panes;
         }
-        if area.width > 160 || u32::from(area.width) > 4 * u32::from(area.height.saturating_sub(1))
-        {
-            Layout::horizontal([Constraint::Percentage(50), Constraint::Fill(1)]).areas(area)
+        let vertical = match self.config.value(b"vertical-split") {
+            Some(b"vertical") => true,
+            Some(b"horizontal") => false,
+            _ => {
+                area.width > 160
+                    || u32::from(area.width) > 4 * u32::from(area.height.saturating_sub(1))
+            }
+        };
+        let (total, option, default) = if vertical {
+            (area.width, b"split-view-width".as_slice(), 50)
         } else {
-            Layout::vertical([Constraint::Percentage(33), Constraint::Fill(1)]).areas(area)
+            (area.height, b"split-view-height".as_slice(), 67)
+        };
+        let child = self
+            .config
+            .value(option)
+            .and_then(|value| {
+                let value = std::str::from_utf8(value).ok()?;
+                if let Some(percent) = value.strip_suffix("%") {
+                    let percent: u32 = percent.parse().ok()?;
+                    Some((u32::from(total) * percent.min(99) / 100) as u16)
+                } else {
+                    value.parse().ok()
+                }
+            })
+            .unwrap_or((u32::from(total) * default / 100) as u16);
+        let child = child.clamp(1, total.saturating_sub(1).max(1));
+        let constraints = [Constraint::Length(total - child), Constraint::Length(child)];
+        if vertical {
+            Layout::horizontal(constraints).areas(area)
+        } else {
+            Layout::vertical(constraints).areas(area)
         }
     }
 
@@ -524,7 +585,7 @@ impl Browser {
             if let Some(pane) = pane
                 && !area.is_empty()
             {
-                pane.update(view, i == self.focus, area)?;
+                pane.update(view, i == self.focus, area, self.config.tab_size())?;
             } else {
                 view.set_focused(false);
             }
@@ -533,9 +594,48 @@ impl Browser {
     }
 
     pub(super) fn render(&self, views: &mut [AppView; 2], frame: &mut Frame<'_>) {
-        for (view, area) in views.iter_mut().zip(self.areas(frame.area())) {
-            if !area.is_empty() {
+        for (i, (view, area)) in views.iter_mut().zip(self.areas(frame.area())).enumerate() {
+            if let Some(pane) = &self.panes[i]
+                && !area.is_empty()
+            {
                 view.render(frame, area);
+                let title = if i == self.focus {
+                    b"title-focus".as_slice()
+                } else {
+                    b"title-blur".as_slice()
+                };
+                let style = self.config.style(pane.label, title, "");
+                frame
+                    .buffer_mut()
+                    .set_style(Rect::new(area.x, area.y, area.width, 1), style);
+                let mut first_row = area.y + 1;
+                if let Some(status) = &pane.status {
+                    let style = self.config.style(pane.label, b"status", status);
+                    frame
+                        .buffer_mut()
+                        .set_style(Rect::new(area.x, first_row, area.width, 1), style);
+                    first_row += 1;
+                }
+                for (index, row) in pane
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .skip(pane.top)
+                    .take(usize::from(area.bottom().saturating_sub(first_row)))
+                {
+                    let name = if index == pane.position && i == self.focus {
+                        b"cursor".as_slice()
+                    } else if index == pane.position {
+                        b"cursor-blur".as_slice()
+                    } else {
+                        b"".as_slice()
+                    };
+                    let style = self.config.style(pane.label, name, &row.text);
+                    let y = first_row + (index - pane.top) as u16;
+                    frame
+                        .buffer_mut()
+                        .set_style(Rect::new(area.x, y, area.width, 1), style);
+                }
             }
         }
     }

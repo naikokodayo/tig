@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod browser;
+mod script;
 mod view;
 
 use self::{
     browser::Browser,
-    view::{forward, Pane},
+    script::{Script, Step},
+    view::Pane,
 };
-use crate::{cli::Launch, git::Context};
+use crate::{cli::Launch, config::Config, git::Context};
 use nsh_platform_tui::{AppOptions, AppView, Root};
 use ratatui::{
     backend::CrosstermBackend,
@@ -41,6 +43,7 @@ struct Screen {
     terminal: Terminal<CrosstermBackend<File>>,
     fd: libc::c_int,
     saved: Option<libc::termios>,
+    display: bool,
 }
 
 impl Screen {
@@ -59,7 +62,9 @@ impl Screen {
             }
             self.saved = Some(saved);
         }
-        execute!(self.terminal.backend_mut(), EnterAlternateScreen, Hide)?;
+        if self.display {
+            execute!(self.terminal.backend_mut(), EnterAlternateScreen, Hide)?;
+        }
         let size = self.terminal.size()?;
         self.terminal
             .resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))
@@ -69,7 +74,11 @@ impl Screen {
         let Some(saved) = self.saved else {
             return Ok(());
         };
-        let screen = execute!(self.terminal.backend_mut(), LeaveAlternateScreen, Show);
+        let screen = if self.display {
+            execute!(self.terminal.backend_mut(), LeaveAlternateScreen, Show)
+        } else {
+            Ok(())
+        };
         // Match C's done_display: discard pending Tig input when returning the tty.
         // SAFETY: the backend still owns fd, and saved came from tcgetattr on it.
         if unsafe { libc::tcsetattr(self.fd, libc::TCSAFLUSH, &saved) } == -1 {
@@ -124,6 +133,9 @@ fn require_foreground(fd: libc::c_int) -> io::Result<()> {
 }
 
 pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
+    let config = Config::load(&context)?;
+    let mut script = Script::load(&context.cwd)?;
+    let display = std::env::var_os("TIG_NO_DISPLAY").is_none();
     let path = controlling_tty()?;
     let tty = OpenOptions::new().read(true).write(true).open(&path)?;
     let fd = tty.as_raw_fd();
@@ -149,7 +161,8 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             let _ = (&*writer).write(&[0]);
         })
     };
-    let mut app = Browser::new(launch, context, wake)?;
+    let context_path = context.cwd.clone();
+    let mut app = Browser::new(launch, context, wake, config)?;
 
     // Crossterm reads keyboard events from the controlling terminal.
     let input = OpenOptions::new()
@@ -180,9 +193,18 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
         terminal: Terminal::new(CrosstermBackend::new(tty))?,
         fd,
         saved: None,
+        display,
     };
     screen.enter()?;
-    let mut size = screen.terminal.size()?;
+    let size_for = |screen: &Screen| -> io::Result<ratatui::layout::Size> {
+        let mut size = screen.terminal.size()?;
+        if !display {
+            size.width = screen_dimension("COLUMNS", size.width, 80);
+            size.height = screen_dimension("LINES", size.height, 24);
+        }
+        Ok(size)
+    };
+    let mut size = size_for(&screen)?;
     let viewport =
         |size: ratatui::layout::Size| ratatui::layout::Rect::new(0, 0, size.width, size.height);
     app.update(&mut views, viewport(size))?;
@@ -209,7 +231,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             dirty = true;
         }
 
-        let new_size = screen.terminal.size()?;
+        let new_size = size_for(&screen)?;
         if size != new_size {
             size = new_size;
             app.update(&mut views, viewport(size))?;
@@ -223,16 +245,91 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             next_history_frame = Instant::now() + Duration::from_millis(33);
         }
 
+        if let Some(mut external) = app.external.take() {
+            let foreground = script.is_none() && !external.silent && !external.echo;
+            if foreground {
+                screen.leave()?;
+                let tty = || {
+                    OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(controlling_tty()?)
+                };
+                external.command.stdin(tty()?).stdout(tty()?).stderr(tty()?);
+            }
+            let result = external.run(script.is_some());
+            if foreground {
+                if !external.exit && (!external.quick || !matches!(&result, Ok(None))) {
+                    let mut tty = OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(controlling_tty()?)?;
+                    if let Ok(Some(message)) = &result {
+                        writeln!(tty, "{message}")?;
+                    }
+                    write!(tty, "Press Enter to continue")?;
+                    for byte in (&mut tty).bytes() {
+                        if byte? == b'\n' {
+                            break;
+                        }
+                    }
+                }
+                screen.enter()?;
+            }
+            if external.exit {
+                return screen.leave();
+            }
+            app.report(result.unwrap_or_else(|error| Some(error.to_string())));
+            app.update(&mut views, viewport(size))?;
+            dirty = true;
+        }
+
+        if let Some(path) = app.requested_script.take() {
+            if script.is_some() {
+                app.report(Some("Scripts cannot be run from scripts".into()));
+            } else {
+                match Script::open(&path, &context_path) {
+                    Ok(input) => script = Some(input),
+                    Err(error) => app.report(Some(error.to_string())),
+                }
+            }
+            app.update(&mut views, viewport(size))?;
+            dirty = true;
+        }
+
+        if !app.loading()
+            && let Some(input) = &mut script
+        {
+            match input.next()? {
+                Some(step) => {
+                    let quit = match step {
+                        Step::Key(key) => app.dispatch_key(key, viewport(size))?,
+                        Step::Command(line) => app.command_line(&line, viewport(size))?,
+                    };
+                    if quit {
+                        return screen.leave();
+                    }
+                    app.update(&mut views, viewport(size))?;
+                    dirty = true;
+                    continue;
+                }
+                None => script = None,
+            }
+        }
+
         let deadline = views
             .iter()
             .zip(app.areas(viewport(size)))
             .filter(|(_, area)| !area.is_empty())
             .filter_map(|(view, _)| view.next_frame_deadline())
-            .min();
+            .min()
+            .filter(|_| display);
         if dirty || deadline.is_some_and(|due| due <= Instant::now()) {
-            screen
-                .terminal
-                .draw(|frame| app.render(&mut views, frame))?;
+            if display {
+                screen
+                    .terminal
+                    .draw(|frame| app.render(&mut views, frame))?;
+            }
             if let Some(message) = error.borrow_mut().take() {
                 return Err(io::Error::other(message));
             }
@@ -245,26 +342,15 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
         if input_ready {
             if let Event::Key(key) = event::read()? {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                let host_key = !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
-                if key.kind != KeyEventKind::Release && ctrl && key.code == KeyCode::Char('z') {
-                    stop.store(1, Ordering::Relaxed);
-                } else if key.kind != KeyEventKind::Release
-                    && ((ctrl && key.code == KeyCode::Char('c'))
-                        || (host_key
-                            && (key.code == KeyCode::Char('Q')
-                                || (key.code == KeyCode::Char('q') && app.closes_session()))))
-                {
-                    return screen.leave();
-                } else if key.kind != KeyEventKind::Release
-                    && host_key
-                    && app.key(key.code, viewport(size))?
-                {
-                    app.update(&mut views, viewport(size))?;
-                    dirty = true;
-                } else {
-                    forward(&mut views[app.focus], key);
+                if key.kind != KeyEventKind::Release {
+                    if ctrl && key.code == KeyCode::Char('z') {
+                        stop.store(1, Ordering::Relaxed);
+                    } else if app.dispatch_key(key, viewport(size))? {
+                        return screen.leave();
+                    } else {
+                        app.update(&mut views, viewport(size))?;
+                        dirty = true;
+                    }
                 }
             }
             continue;
@@ -324,4 +410,12 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             });
         }
     }
+}
+
+fn screen_dimension(name: &str, measured: u16, default: u16) -> u16 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(if measured == 0 { default } else { measured })
 }
