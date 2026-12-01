@@ -1,0 +1,13 @@
+script	c_ok	c_fail	rust_ok	rust_fail	rust_failed_assertions
+test/diff/editor-test	15	0	7	8	default.screen != expected/default.screen | sub-directory.screen != expected/sub-directory.screen | sub-directory-diffstat.screen != expected/sub-directory-diffstat.screen | mnemonic.screen != expected/mnemonic.screen | noprefix.screen != expected/noprefix.screen | default-conflict.screen != expected/default-conflict.screen | noprefix-conflict.screen != expected/noprefix-conflict.screen | editor.log != expected/editor.log
+test/diff/submodule-editor-diffstat-test	3	0	2	1	diff.screen != expected/diff.screen
+test/diff/submodule-editor-test	16	0	8	8	default.screen != expected/default.screen | sub-directory.screen != expected/sub-directory.screen | sub-directory-diffstat.screen != expected/sub-directory-diffstat.screen | mnemonic.screen != expected/mnemonic.screen | noprefix.screen != expected/noprefix.screen | default-conflict.screen != expected/default-conflict.screen | noprefix-conflict.screen != expected/noprefix-conflict.screen | editor.log != expected/editor.log
+test/diff/worktree-editor-test	16	0	8	8	default.screen != expected/default.screen | sub-directory.screen != expected/sub-directory.screen | sub-directory-diffstat.screen != expected/sub-directory-diffstat.screen | mnemonic.screen != expected/mnemonic.screen | noprefix.screen != expected/noprefix.screen | default-conflict.screen != expected/default-conflict.screen | noprefix-conflict.screen != expected/noprefix-conflict.screen | editor.log != expected/editor.log
+test/grep/editor-test	2	0	2	0	-
+test/prompt/exec-test	4	0	4	0	-
+test/refs/branch-checkout-test	7	0	7	0	-
+test/status/submodule-editor-test	4	0	3	1	status.screen != expected/status.screen
+test/status/worktree-editor-test	4	0	3	1	status.screen != expected/status.screen
+test/tigrc/empty-quoted-args-test	2	0	2	0	-
+test/tree/submodule-editor-test	6	0	6	0	-
+test/tree/worktree-editor-test	6	0	6	0	-

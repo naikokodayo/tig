@@ -62,6 +62,7 @@ struct File {
     lines: Vec<(usize, bool, usize)>,
     hunk: Option<[(usize, usize); 2]>,
     hunks: Vec<(usize, usize)>,
+    combined: Option<(usize, usize)>,
 }
 
 impl Patch {
@@ -91,12 +92,34 @@ impl Patch {
                 lines: Vec::new(),
                 hunk: None,
                 hunks: Vec::new(),
+                combined: None,
             });
         } else if let Some(file) = patch.files.last_mut() {
             if let Some(range) = line.strip_prefix(b"@@ ") {
                 file.hunk = hunk(range);
-                if let Some([_, (line, _)]) = file.hunk {
-                    file.hunks.push((row, line));
+                if let Some([_, (start, _)]) = file.hunk {
+                    file.hunks.push((row, start));
+                }
+            } else if let Some(range) = line.strip_prefix(b"@@@ ") {
+                file.combined = range
+                    .split(|&byte| byte == b' ')
+                    .take_while(|field| *field != b"@@@")
+                    .find_map(|value| hunk_range(value, b'+'))
+                    .filter(|&(_, remaining)| remaining != 0);
+                if let Some((start, _)) = file.combined {
+                    file.hunks.push((row, start));
+                }
+            } else if let Some((number, remaining)) = &mut file.combined {
+                if !line.starts_with(b"-")
+                    && !line.starts_with(b" -")
+                    && line.first().is_some_and(|byte| matches!(byte, b' ' | b'+'))
+                {
+                    file.lines.push((row, false, *number));
+                    *number += 1;
+                    *remaining -= 1;
+                    if *remaining == 0 {
+                        file.combined = None;
+                    }
                 }
             } else if let Some(ranges) = &mut file.hunk {
                 let sides = match line.first() {
@@ -142,6 +165,37 @@ impl Patch {
                 .partition_point(|commit| commit.start <= row)
                 .checked_sub(1)?,
         )
+    }
+
+    pub(super) fn editor_location(&self, row: usize) -> Option<(&OsString, Option<usize>)> {
+        let commit = self.at(row)?;
+        if let Ok(index) = commit.stat.binary_search(&row) {
+            return Some((commit.files.get(index)?.new.as_ref()?, None));
+        }
+        let file = commit.files.get(
+            commit
+                .files
+                .partition_point(|file| file.start <= row)
+                .checked_sub(1)?,
+        )?;
+        let line = file
+            .hunks
+            .partition_point(|(start, _)| *start <= row)
+            .checked_sub(1)
+            .and_then(|index| {
+                let (start, number) = file.hunks[index];
+                let end = file
+                    .lines
+                    .partition_point(|(previous, _, _)| *previous < row);
+                let number = file.lines[..end]
+                    .iter()
+                    .rev()
+                    .take_while(|(previous, _, _)| *previous > start)
+                    .find(|(_, old, _)| !old)
+                    .map_or(number, |(_, _, line)| line + 1);
+                (number != 0).then_some(number)
+            });
+        Some((file.new.as_ref()?, line))
     }
 
     pub(super) fn file_at(&self, row: usize) -> Option<&std::ffi::OsStr> {
@@ -279,14 +333,15 @@ fn stat_entry(line: &[u8]) -> bool {
 
 pub(super) fn hunk(range: &[u8]) -> Option<[(usize, usize); 2]> {
     let mut fields = range.split(|&byte| byte == b' ');
-    let mut parse = |sign: u8| {
-        let text = std::str::from_utf8(fields.next()?.strip_prefix(&[sign])?).ok()?;
-        let (start, len) = text.split_once(',').unwrap_or((text, "1"));
-        Some((start.parse::<usize>().ok()?, len.parse::<usize>().ok()?))
-    };
-    let old = parse(b'-')?;
-    let new = parse(b'+')?;
+    let old = hunk_range(fields.next()?, b'-')?;
+    let new = hunk_range(fields.next()?, b'+')?;
     (fields.next() == Some(b"@@")).then_some([old, new])
+}
+
+fn hunk_range(value: &[u8], sign: u8) -> Option<(usize, usize)> {
+    let text = std::str::from_utf8(value.strip_prefix(&[sign])?).ok()?;
+    let (start, len) = text.split_once(',').unwrap_or((text, "1"));
+    Some((start.parse().ok()?, len.parse().ok()?))
 }
 
 fn same_path_header(header: &[u8]) -> Option<OsString> {
@@ -357,6 +412,10 @@ mod tests {
             patch.read(row, line);
         }
         assert_eq!(patch.jump(1), Some(3));
+        assert_eq!(patch.editor_location(1).unwrap().1, None);
+        assert_eq!(patch.editor_location(6).unwrap().1, Some(5));
+        assert_eq!(patch.editor_location(7).unwrap().1, Some(5));
+        assert_eq!(patch.editor_location(9).unwrap().1, Some(6));
         let (oid, path, line) = patch.origin(7).unwrap();
         assert!(oid.ends_with('^'));
         assert_eq!((path.as_bytes(), line), (&b"x\xff"[..], 1));
@@ -370,6 +429,27 @@ mod tests {
             Some(7)
         );
         assert!(patch.origin(11).is_none());
+    }
+
+    #[test]
+    fn combined_diff_editor_uses_worktree_lines() {
+        let mut patch = Patch::default();
+        for (row, line) in b"diff --cc conflict
+--- a/conflict
++++ b/conflict
+@@@ -1,3 -1,2 +4,3 @@@ context
+--old
+++new
+ +newer
+  same"
+            .split(|&byte| byte == b'\n')
+            .enumerate()
+        {
+            patch.read(row, line);
+        }
+        assert_eq!(patch.editor_location(4).unwrap().1, Some(4));
+        assert_eq!(patch.editor_location(5).unwrap().1, Some(4));
+        assert_eq!(patch.editor_location(7).unwrap().1, Some(6));
     }
 }
 
