@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 mod c03;
 #[path = "../../p03/history.rs"]
 mod history;
+mod k01;
 mod r04;
 mod resources;
 mod status;
@@ -1059,9 +1060,19 @@ fn main() -> io::Result<()> {
             return c03::run(Path::new(binary), Path::new(evidence));
         }
     }
+    if let [option, baseline, candidate, evidence] = args.as_slice() {
+        if option == "--k01" {
+            return k01::run(
+                Path::new(baseline),
+                Path::new(candidate),
+                Path::new(evidence),
+            );
+        }
+    }
     let [binary, repo, evidence, scenario] = args.as_slice() else {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
         eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --k01 C_BIN RUST_BIN NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;

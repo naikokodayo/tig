@@ -930,42 +930,28 @@ impl Browser {
                 let percent = (top + height).min(total) * 100 / total.max(1);
                 let percent = format!(" {percent}%");
                 let width = usize::from(areas[i].width).saturating_sub(percent.len());
-                let title = title.chars().take(width).collect::<String>();
-                panes[i].push(format!("{title:<width$}{percent}"));
+                let title = clean(&title, self.config.tab_size());
+                let title = cells::truncate(&title, width);
+                let padding = width - cells::width(title);
+                panes[i].push(format!("{title}{:padding$}{percent}", ""));
             }
         }
-        let is_history = |index: usize| {
-            self.panes[index]
-                .as_ref()
-                .is_some_and(|pane| pane.history.is_some() || pane.references.is_some())
-        };
-        let truncate = |index: usize, line: &str, width: u16| {
-            if is_history(index) {
-                super::history::truncate(line, usize::from(width))
-            } else {
-                line.chars().take(usize::from(width)).collect::<String>()
-            }
-        };
         if areas[1].x > areas[0].x {
             for (left, right) in panes[0].iter().zip(&panes[1]) {
-                let left = truncate(0, left, areas[0].width);
-                let width = if is_history(0) {
-                    ratatui::text::Span::raw(left.as_str()).width()
-                } else {
-                    left.chars().count()
-                };
-                let padding = usize::from(areas[0].width).saturating_sub(width);
+                let left = cells::truncate(left, usize::from(areas[0].width));
+                let padding = usize::from(areas[0].width) - cells::width(left);
                 writeln!(
                     out,
                     "{left}{:padding$}|{}",
                     "",
-                    truncate(1, right, areas[1].width.saturating_sub(1)).trim_end()
+                    cells::truncate(right, usize::from(areas[1].width.saturating_sub(1)))
+                        .trim_end()
                 )?;
             }
         } else {
             for (index, (pane, area)) in panes.iter().zip(areas).enumerate() {
                 for line in pane {
-                    let line = truncate(index, line, area.width);
+                    let line = cells::truncate(line, usize::from(area.width));
                     let trimmed = line.trim_end();
                     let text = if trimmed.is_empty()
                         && self.panes[index]
