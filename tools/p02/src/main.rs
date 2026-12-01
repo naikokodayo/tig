@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("P02 requires Apple Silicon macOS");
+mod history;
 mod terminal;
+
+use history::HistoryLoad;
 
 use nsh_core::{prelude::*, JsonValue};
 use nsh_platform_tui::{AppView, Input, Modifiers};
@@ -43,25 +46,34 @@ fn Pane() -> impl IntoElement {
         }))
 }
 
-// shortcut: the prototype materializes Git/pipe output, replace with streaming in C01/R02.
+const HISTORY_ARGS: [&str; 3] = ["log", "--no-color", "--format=%H %s"];
+
+fn git_command(args: &[impl AsRef<OsStr>], pipe: bool) -> Command {
+    let mut command = Command::new("git");
+    command.arg("--no-pager").args(args).stdin(if pipe {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    });
+    command
+}
+
+// shortcut: diff and pipe output are still materialized, replace with streaming in C01/R02.
 fn git(args: &[&OsStr], pipe: bool) -> io::Result<String> {
-    let output = Command::new("git")
-        .arg("--no-pager")
-        .args(args)
-        .stdin(if pipe {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
-        })
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "git {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim_end()
-        )));
-    }
+    let output = git_command(args, pipe).output()?;
+    git_status(output.status, &output.stderr)?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn git_status(status: std::process::ExitStatus, stderr: &[u8]) -> io::Result<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "git {status}: {}",
+            String::from_utf8_lossy(stderr).trim_end()
+        )))
+    }
 }
 
 fn show(revision: &OsStr) -> io::Result<Vec<String>> {
@@ -113,6 +125,8 @@ fn raw_history(input: &str) -> Vec<(String, String)> {
 struct Browser {
     history: Option<Vec<(String, String)>>,
     detail: Option<Vec<String>>,
+    load: Option<HistoryLoad>,
+    pending_selection: Option<usize>,
     selected: usize,
     top: usize,
     scroll: usize,
@@ -121,12 +135,15 @@ struct Browser {
 }
 
 impl Browser {
-    fn new() -> io::Result<Self> {
+    fn new() -> io::Result<(Self, bool)> {
         let args = std::env::args_os().skip(1).collect::<Vec<_>>();
         let pipe = !io::stdin().is_terminal();
+        let mut load_history = false;
         let mut app = Self {
             history: None,
             detail: None,
+            load: None,
+            pending_selection: None,
             selected: 0,
             top: 0,
             scroll: 0,
@@ -153,19 +170,25 @@ impl Browser {
             [command, revision] if !pipe && command == "show" => {
                 app.detail = Some(show(revision)?);
             }
-            [] | [_] if args.is_empty() || (pipe && args[0] == "--stdin") => {
-                let mut git_args = ["log", "--no-color", "--format=%H %s"]
-                    .map(OsStr::new)
-                    .to_vec();
-                if pipe {
-                    git_args.push("--stdin".as_ref());
-                }
+            [] => {
+                app.history = Some(Vec::new());
+                load_history = true;
+            }
+            [arg] if pipe && arg == "--stdin" => {
                 app.history = Some(
-                    git(&git_args, pipe)?
-                        .lines()
-                        .filter_map(|line| line.split_once(' '))
-                        .map(|(oid, subject)| (oid.to_owned(), subject.to_owned()))
-                        .collect(),
+                    git(
+                        &[
+                            OsStr::new(HISTORY_ARGS[0]),
+                            OsStr::new(HISTORY_ARGS[1]),
+                            OsStr::new(HISTORY_ARGS[2]),
+                            arg,
+                        ],
+                        true,
+                    )?
+                    .lines()
+                    .filter_map(|line| line.split_once(' '))
+                    .map(|(oid, subject)| (oid.to_owned(), subject.to_owned()))
+                    .collect(),
                 );
             }
             _ => {
@@ -175,7 +198,37 @@ impl Browser {
             }
         }
         app.detail_focused = app.history.is_none();
-        Ok(app)
+        Ok((app, load_history))
+    }
+
+    fn read_history(&mut self, stdout: bool, stderr: bool) -> io::Result<bool> {
+        let load = self.load.as_mut().unwrap();
+        let history = self.history.as_mut().unwrap();
+        let before = history.len();
+        load.read_ready(stdout, stderr, history)?;
+        let finished = load.finished()?;
+        let count = history.len();
+        if finished {
+            self.load = None;
+        }
+        if let Some(target) = self.pending_selection
+            && (finished || target < count)
+        {
+            self.pending_selection = None;
+            self.select(target.min(count.saturating_sub(1)))?;
+            return Ok(true);
+        }
+        Ok(finished || count != before)
+    }
+
+    fn select(&mut self, selected: usize) -> io::Result<()> {
+        if selected != self.selected {
+            self.selected = selected;
+            if self.detail.is_some() {
+                self.open_diff()?;
+            }
+        }
+        Ok(())
     }
 
     fn open_diff(&mut self) -> io::Result<()> {
@@ -214,13 +267,19 @@ impl Browser {
                         .map_or(0, |data| data.len().saturating_sub(rows));
                     self.scroll = move_to(key, self.scroll, rows, last);
                 } else if let Some(history) = &self.history {
+                    let current = self
+                        .pending_selection
+                        .take()
+                        .filter(|&target| target != usize::MAX)
+                        .unwrap_or(self.selected);
+                    let last = history.len().saturating_sub(1);
+                    let loading = self.load.is_some();
                     let selected =
-                        move_to(key, self.selected, rows, history.len().saturating_sub(1));
-                    if selected != self.selected {
-                        self.selected = selected;
-                        if self.detail.is_some() {
-                            self.open_diff()?;
-                        }
+                        move_to(key, current, rows, if loading { usize::MAX } else { last });
+                    if loading && selected >= history.len() {
+                        self.pending_selection = Some(selected);
+                    } else {
+                        self.select(selected)?;
                     }
                 }
             }
@@ -296,9 +355,9 @@ impl Browser {
 fn move_to(key: KeyCode, pos: usize, page: usize, last: usize) -> usize {
     match key {
         KeyCode::Up | KeyCode::Char('k') => pos.saturating_sub(1),
-        KeyCode::Down | KeyCode::Char('j') => (pos + 1).min(last),
+        KeyCode::Down | KeyCode::Char('j') => pos.saturating_add(1).min(last),
         KeyCode::PageUp => pos.saturating_sub(page),
-        KeyCode::PageDown => (pos + page).min(last),
+        KeyCode::PageDown => pos.saturating_add(page).min(last),
         KeyCode::Home | KeyCode::Char('g') => 0,
         _ => last,
     }
