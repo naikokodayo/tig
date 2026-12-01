@@ -1,0 +1,696 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// View semantics adapted from Tig's refs.c, reflog.c and stash.c (Jonas Fonseca).
+use super::*;
+use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt};
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Refs,
+    Reflog,
+    Stash,
+}
+
+impl Kind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Refs => "refs",
+            Self::Reflog => "reflog",
+            Self::Stash => "stash",
+        }
+    }
+}
+
+struct Entry {
+    key: OsString,
+    short: OsString,
+    name: String,
+    oid: Arc<str>,
+    date: String,
+    author: String,
+    subject: String,
+}
+
+fn git(context: &Context, args: &[OsString]) -> io::Result<Vec<u8>> {
+    let output = context.read_only_command(args).output()?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(io::Error::other(crate::git::OutputStatus {
+            status: output.status,
+            stderr: output.stderr,
+        }))
+    }
+}
+
+const DEFAULT_FORMAT: &str = "%H%x00%ci%x00%an%x00%s";
+const MAILMAP_FORMAT: &str = "%H%x00%ci%x00%aN%x00%s";
+
+fn entry(line: &[u8]) -> Option<Entry> {
+    let mut fields = line.splitn(5, |&byte| byte == 0);
+    let oid = fields.next()?;
+    if !matches!(oid.len(), 40 | 64) || !oid.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    let date = text(fields.next()?);
+    let date = match (date.get(..16), date.get(19..)) {
+        (Some(minutes), Some(zone)) => format!("{minutes}{zone}"),
+        _ => date,
+    };
+    let author = text(fields.next()?);
+    let subject = text(fields.next()?);
+    let key = fields.next().unwrap_or_default();
+    Some(Entry {
+        name: text(key),
+        key: OsString::from_vec(key.to_vec()),
+        short: OsString::from_vec(key.to_vec()),
+        oid: std::str::from_utf8(oid).ok()?.into(),
+        date,
+        author,
+        subject,
+    })
+}
+
+fn decorations(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut names: Vec<_> = text
+        .split(", ")
+        .filter_map(|name| {
+            let name = name.strip_prefix("HEAD -> ").unwrap_or(name);
+            if let Some(name) = name.strip_prefix("refs/heads/") {
+                Some((0, name, '[', ']'))
+            } else if let Some(name) = name.strip_prefix("refs/remotes/") {
+                Some((1, name, '{', '}'))
+            } else {
+                name.strip_prefix("tag: refs/tags/")
+                    .map(|name| (2, name, '<', '>'))
+            }
+        })
+        .collect();
+    names.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| ref_order(a.1.as_bytes(), b.1.as_bytes()))
+    });
+    names
+        .into_iter()
+        .map(|(_, name, start, end)| format!("{start}{name}{end} "))
+        .collect()
+}
+
+fn ref_order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[same..], &b[same..]);
+    let number = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .fold(0u64, |value, b| {
+                value.saturating_mul(10).saturating_add(u64::from(b - b'0'))
+            })
+    };
+    number(b)
+        .cmp(&number(a))
+        .then_with(|| a.is_empty().cmp(&b.is_empty()))
+        .then_with(|| a.cmp(b))
+}
+
+fn list(
+    context: &Context,
+    config: &Config,
+    args: &[OsString],
+    format: &str,
+) -> io::Result<(String, Vec<Entry>)> {
+    let filter = args
+        .iter()
+        .rev()
+        .find(|arg| {
+            matches!(
+                arg.as_bytes().split(|&byte| byte == b'=').next().unwrap(),
+                b"--tags" | b"--branches" | b"--remotes" | b"--all"
+            )
+        })
+        .and_then(|arg| arg.as_bytes().split(|&byte| byte == b'=').next());
+    let title = match filter {
+        Some(b"--tags") => "All tags",
+        Some(b"--branches") => "All branches",
+        Some(b"--remotes") => "All remotes",
+        _ => "All references",
+    };
+    let refs = context.refs()?;
+    if refs.is_empty() {
+        return Ok((title.into(), Vec::new()));
+    }
+    let symbolic = |args: &[&str]| -> io::Result<Vec<u8>> {
+        let output = context.read_only_command(args).output()?;
+        Ok(output.stdout)
+    };
+    let head = symbolic(&["symbolic-ref", "-q", "HEAD"])?;
+    let head = head.strip_suffix(b"\n").unwrap_or(&head);
+    let upstream = symbolic(&["rev-parse", "--symbolic-full-name", "@{upstream}"])?;
+    let upstream = upstream.strip_suffix(b"\n").unwrap_or(&upstream);
+    let metadata = git(
+        context,
+        &[
+            "log".into(),
+            "--all".into(),
+            "--no-color".into(),
+            "--no-show-signature".into(),
+            "--no-notes".into(),
+            "--decorate-refs=".into(),
+            "--simplify-by-decoration".into(),
+            format!("--format={format}").into(),
+        ],
+    )?;
+    let metadata: HashMap<_, _> = metadata
+        .split(|&byte| byte == b'\n')
+        .filter_map(entry)
+        .map(|item| (item.oid.clone(), item))
+        .collect();
+    let by_name: HashMap<_, _> = refs
+        .iter()
+        .map(|r| (r.name.as_bytes(), r.oid.as_slice()))
+        .collect();
+    let replaced: std::collections::HashSet<_> = refs
+        .iter()
+        .filter_map(|reference| reference.name.as_bytes().strip_prefix(b"refs/replace/"))
+        .collect();
+    let mut entries = Vec::new();
+    for reference in &refs {
+        let name = reference.name.as_bytes();
+        if name.ends_with(b"^{}")
+            || (name == b"HEAD" && !head.is_empty())
+            || name.starts_with(b"refs/replace/")
+        {
+            continue;
+        }
+        let hidden = |kind: &str| {
+            let key = format!("hide:{kind}");
+            config
+                .values(b"reference-format")
+                .iter()
+                .any(|word| word == key.as_bytes())
+        };
+        let (mut rank, short, oid, mut show) =
+            if let Some(branch) = name.strip_prefix(b"refs/heads/") {
+                (
+                    if name == head { 0 } else { 1 },
+                    branch,
+                    reference.oid.as_slice(),
+                    !hidden("branch"),
+                )
+            } else if let Some(tag) = name.strip_prefix(b"refs/tags/") {
+                let peeled = [name, b"^{}"].concat();
+                let oid = by_name.get(peeled.as_slice()).copied();
+                let collision = [b"refs/heads/".as_slice(), tag].concat();
+                (
+                    if oid.is_some() { 5 } else { 6 },
+                    if by_name.contains_key(collision.as_slice()) {
+                        name
+                    } else {
+                        tag
+                    },
+                    oid.unwrap_or(&reference.oid),
+                    !hidden("tag"),
+                )
+            } else if let Some(remote) = name.strip_prefix(b"refs/remotes/") {
+                (
+                    if name == upstream { 2 } else { 3 },
+                    remote,
+                    reference.oid.as_slice(),
+                    !hidden("remote"),
+                )
+            } else {
+                let show = name != b"refs/stash"
+                    && !name.starts_with(b"refs/notes/")
+                    && !name.starts_with(b"refs/prefetch/");
+                let short = if show {
+                    name
+                } else {
+                    name.strip_prefix(b"refs/").unwrap_or(name)
+                };
+                (
+                    if name == b"HEAD" { 0 } else { 9 },
+                    short,
+                    reference.oid.as_slice(),
+                    show,
+                )
+            };
+        if replaced.contains(oid) && rank <= 3 {
+            rank = 8;
+            show = !hidden("replace");
+        }
+        if !match filter {
+            Some(b"--tags") => matches!(rank, 5 | 6),
+            Some(b"--branches") => rank <= 1,
+            Some(b"--remotes") => matches!(rank, 2 | 3),
+            Some(b"--all") => true,
+            _ => show,
+        } {
+            continue;
+        }
+        let Some(oid) = std::str::from_utf8(oid).ok() else {
+            continue;
+        };
+        let commit = metadata.get(oid);
+        entries.push((
+            rank,
+            Entry {
+                key: reference.name.clone(),
+                short: OsString::from_vec(short.to_vec()),
+                name: String::from_utf8_lossy(short).into_owned(),
+                oid: oid.into(),
+                date: commit.map_or_else(String::new, |r| r.date.clone()),
+                author: commit.map_or_else(String::new, |r| r.author.clone()),
+                subject: commit.map_or_else(String::new, |r| r.subject.clone()),
+            },
+        ));
+    }
+    entries.sort_by(|(rank, a), (other, b)| {
+        rank.cmp(other)
+            .then_with(|| ref_order(a.short.as_bytes(), b.short.as_bytes()))
+    });
+    Ok((
+        title.into(),
+        entries.into_iter().map(|(_, entry)| entry).collect(),
+    ))
+}
+
+pub(super) struct References {
+    pub(super) kind: Kind,
+    args: Vec<OsString>,
+    title: String,
+    entries: Vec<Entry>,
+}
+
+impl References {
+    fn read(
+        context: &Context,
+        config: &Config,
+        kind: Kind,
+        args: Vec<OsString>,
+    ) -> io::Result<Self> {
+        let format = if config.enabled(b"mailmap", true) {
+            MAILMAP_FORMAT
+        } else {
+            DEFAULT_FORMAT
+        };
+        let (title, entries) = if kind == Kind::Refs {
+            list(context, config, &args, format)?
+        } else {
+            if kind == Kind::Stash
+                && context
+                    .discover()?
+                    .is_none_or(|repo| repo.work_tree.is_none())
+            {
+                return Err(io::Error::other("The stash view requires a working tree"));
+            }
+            let mut command: Vec<OsString> = if kind == Kind::Stash {
+                vec!["stash".into(), "list".into()]
+            } else {
+                vec!["reflog".into(), "show".into()]
+            };
+            let format = if kind == Kind::Reflog {
+                format!("{format}%x00%gD%x00%D%x00%gs")
+            } else {
+                format!("{format}%x00%gd")
+            };
+            if kind == Kind::Reflog {
+                command.push("--decorate=full".into());
+            }
+            command.extend([
+                "--no-color".into(),
+                "--no-show-signature".into(),
+                "--no-notes".into(),
+                format!("--format={format}").into(),
+            ]);
+            // Only pass list-safe options. Git log also accepts options that write files.
+            for arg in &args {
+                let bytes = arg.as_bytes();
+                if bytes
+                    .strip_prefix(b"-")
+                    .is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
+                    || [b"--max-count=".as_slice(), b"--skip="]
+                        .iter()
+                        .any(|prefix| {
+                            bytes
+                                .strip_prefix(*prefix)
+                                .is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
+                        })
+                    || (kind == Kind::Reflog
+                        && matches!(
+                            bytes,
+                            b"--all" | b"--branches" | b"--remotes" | b"--single-worktree"
+                        ))
+                {
+                    command.push(arg.clone());
+                } else if kind == Kind::Reflog {
+                    if bytes.starts_with(b"-") {
+                        return Err(io::Error::other("Unsupported reflog option"));
+                    }
+                    command.extend(["--end-of-options".into(), arg.clone(), "--".into()]);
+                    break;
+                }
+            }
+            let decorated = config
+                .values(b"reflog-view")
+                .iter()
+                .find_map(|word| word.strip_prefix(b"commit-title:"))
+                .is_some_and(|settings| {
+                    settings
+                        .split(|&byte| byte == b',')
+                        .any(|word| matches!(word, b"refs" | b"refs=yes"))
+                });
+            let output = git(context, &command)?;
+            (
+                String::new(),
+                output
+                    .split(|&byte| byte == b'\n')
+                    .filter_map(|line| {
+                        if kind == Kind::Reflog {
+                            let mut parts = line.rsplitn(3, |&byte| byte == 0);
+                            let subject = parts.next()?;
+                            let refs = parts.next()?;
+                            let mut item = entry(parts.next()?)?;
+                            item.subject = if decorated {
+                                decorations(refs)
+                            } else {
+                                String::new()
+                            };
+                            item.subject.push_str(&String::from_utf8_lossy(subject));
+                            Some(item)
+                        } else {
+                            entry(line)
+                        }
+                    })
+                    .collect(),
+            )
+        };
+        Ok(Self {
+            kind,
+            args,
+            title,
+            entries,
+        })
+    }
+
+    fn selected(&self, position: usize) -> Option<&Entry> {
+        self.entries
+            .get(position.checked_sub(usize::from(self.kind == Kind::Refs))?)
+    }
+
+    fn rows(&self, config: &Config) -> Vec<Row> {
+        let scope = format!("{}-view", self.kind.label());
+        let columns = config.values(scope.as_bytes());
+        let enabled = |name: &str, fallback| {
+            let option = format!("{scope}-{name}");
+            if let Some(value) = config.value(option.as_bytes()) {
+                return !matches!(value, b"no" | b"false" | b"off" | b"0");
+            }
+            if columns.is_empty() {
+                return fallback;
+            }
+            columns.iter().any(|word| {
+                let mut fields = word.splitn(2, |&byte| byte == b':');
+                fields.next() == Some(name.as_bytes())
+                    && !matches!(
+                        fields
+                            .next()
+                            .and_then(|settings| settings.split(|&b| b == b',').next()),
+                        Some(b"no" | b"false" | b"off" | b"0")
+                    )
+            })
+        };
+        let width = |field: fn(&Entry) -> &str| {
+            self.entries
+                .iter()
+                .map(|entry| field(entry).width())
+                .max()
+                .unwrap_or(0)
+        };
+        let author = width(|entry| &entry.author);
+        let name = width(|entry| &entry.name).max(self.title.width());
+        let mut rows = Vec::new();
+        if self.kind == Kind::Refs {
+            let padding = usize::from(enabled("id", false)) * 8
+                + usize::from(enabled("date", true)) * 23
+                + if enabled("author", true) {
+                    author + 1
+                } else {
+                    0
+                };
+            rows.push(Row {
+                oid: None,
+                text: format!("{:padding$}{}", "", self.title),
+            });
+        }
+        rows.extend(self.entries.iter().map(|entry| {
+            let mut text = String::new();
+            if enabled("id", self.kind == Kind::Reflog) {
+                text.push_str(&entry.oid[..7]);
+                text.push(' ');
+            }
+            if enabled("date", self.kind != Kind::Reflog) {
+                text.push_str(&entry.date);
+                text.push(' ');
+            }
+            if enabled("author", self.kind != Kind::Reflog) {
+                text.push_str(&entry.author);
+                text.extend(std::iter::repeat_n(' ', author - entry.author.width() + 1));
+            }
+            if self.kind == Kind::Refs {
+                text.push_str(&entry.name);
+                text.extend(std::iter::repeat_n(' ', name - entry.name.width() + 1));
+            }
+            text.push_str(&entry.subject);
+            Row {
+                oid: Some(entry.oid.clone()),
+                text,
+            }
+        }));
+        rows
+    }
+}
+
+impl PaneState {
+    pub(super) fn configure_reference_history(&mut self, config: &Config) {
+        let Some(revision) = &self.reference_history_revision else {
+            return;
+        };
+        let options = HistoryOptions::from_config(config);
+        let (parser, args) = History::command(options, &[revision.clone(), "--".into()], false);
+        self.history = Some(parser);
+        self.source = Source::Git { args, stdin: false };
+    }
+
+    pub(super) fn reference_name(&self) -> Option<&str> {
+        let view = self.references.as_ref()?;
+        match view.kind {
+            Kind::Refs if self.position == 0 => Some(&view.title),
+            Kind::Refs => None,
+            _ => view
+                .selected(self.position)
+                .map(|entry| entry.name.as_str()),
+        }
+    }
+
+    pub(super) fn reference_key(&self) -> Option<&OsStr> {
+        self.references
+            .as_ref()?
+            .selected(self.position)
+            .map(|entry| entry.key.as_os_str())
+    }
+
+    pub(super) fn reference_variable(&self, variable: &[u8]) -> Option<OsString> {
+        let view = self.references.as_ref()?;
+        let entry = view.selected(self.position);
+        if view.kind == Kind::Stash && variable == b"stash" {
+            return Some(entry.map_or_else(OsString::new, |entry| entry.key.clone()));
+        }
+        if view.kind != Kind::Refs {
+            return None;
+        }
+        let short = entry.map_or(OsStr::new(""), |entry| entry.short.as_os_str());
+        let full = entry.map_or(b"".as_slice(), |entry| entry.key.as_bytes());
+        let value = match variable {
+            b"ref" | b"refname" => short,
+            b"head" => {
+                return Some(entry.map_or_else(OsString::new, |entry| entry.oid.as_ref().into()))
+            }
+            b"branch" if full.starts_with(b"refs/heads/") => short,
+            b"tag" if full.starts_with(b"refs/tags/") => short,
+            b"remote" if full.starts_with(b"refs/remotes/") => {
+                OsStr::from_bytes(short.as_bytes().split(|&byte| byte == b'/').next().unwrap())
+            }
+            b"branch" if full.starts_with(b"refs/remotes/") => OsStr::from_bytes(
+                short
+                    .as_bytes()
+                    .splitn(2, |&byte| byte == b'/')
+                    .nth(1)
+                    .unwrap_or_default(),
+            ),
+            b"tag" | b"branch" | b"remote" => OsStr::new(""),
+            _ => return None,
+        };
+        Some(value.into())
+    }
+}
+
+impl Browser {
+    pub(super) fn reference_diff_source(&self, kind: Kind, oid: &str) -> Source {
+        let mut args: Vec<OsString> = if kind == Kind::Stash {
+            [
+                "stash",
+                "show",
+                "--patch-with-stat",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+            ]
+            .into_iter()
+            .map(Into::into)
+            .collect()
+        } else {
+            SHOW_ARGS.iter().map(Into::into).collect()
+        };
+        // Git diff options can request file output or invoke external programs.
+        if let Some(context) = self
+            .config
+            .value(b"diff-context")
+            .and_then(|bytes| std::str::from_utf8(bytes).ok()?.parse::<u32>().ok())
+        {
+            args.push(format!("-U{context}").into());
+        }
+        args.extend(["--end-of-options".into(), oid.into(), "--".into()]);
+        Source::Git { args, stdin: false }
+    }
+
+    pub(super) fn open_references(
+        &mut self,
+        kind: Kind,
+        args: Vec<OsString>,
+        line: Option<usize>,
+    ) -> io::Result<()> {
+        self.replace_references(kind, args, line, false)
+    }
+
+    fn replace_references(
+        &mut self,
+        kind: Kind,
+        args: Vec<OsString>,
+        line: Option<usize>,
+        preserve_key: bool,
+    ) -> io::Result<()> {
+        let selection = self.panes[0]
+            .as_ref()
+            .filter(|pane| preserve_key && pane.label == kind.label())
+            .and_then(PaneState::reference_key);
+        let references = References::read(&self.context, &self.config, kind, args)?;
+        let mut pane = PaneState::new(kind.label(), Format::Text, Source::Input);
+        pane.rows = references.rows(&self.config);
+        // Reflog selectors are ordinal and can be reused when new entries arrive.
+        let selected = selection.filter(|_| kind == Kind::Refs).and_then(|key| {
+            references
+                .entries
+                .iter()
+                .position(|item| item.key == key)
+                .map(|i| i + 1)
+        });
+        pane.position = selected
+            .or(line)
+            .unwrap_or(0)
+            .min(pane.rows.len().saturating_sub(1));
+        pane.center_reference = kind == Kind::Refs && line.is_some();
+        pane.references = Some(references);
+        self.panes = [Some(pane), None];
+        self.status_parent = None;
+        self.focus = 0;
+        self.zoom = false;
+        self.linked_oid = None;
+        self.previous_detail = None;
+        Ok(())
+    }
+
+    pub(in crate::terminal) fn refresh_references_after_command(&mut self) -> io::Result<()> {
+        if self.config.value(b"refresh-mode") != Some(b"manual") {
+            self.reload_references(false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn refresh_references(&mut self) -> io::Result<bool> {
+        self.reload_references(true)
+    }
+
+    fn reload_references(&mut self, preserve_key: bool) -> io::Result<bool> {
+        let pane = self.panes[self.focus].as_ref().unwrap();
+        let Some(view) = &pane.references else {
+            return Ok(false);
+        };
+        let linked = self.linked_oid.is_some();
+        let previous = pane.top;
+        self.replace_references(
+            view.kind,
+            view.args.clone(),
+            Some(pane.position),
+            preserve_key,
+        )?;
+        let pane = self.panes[0].as_mut().unwrap();
+        pane.top = previous;
+        pane.center_reference = false;
+        if linked {
+            self.open_diff(false)?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn references_history(&mut self, standalone: bool) -> io::Result<bool> {
+        let Some(pane) = self.panes[0].as_ref() else {
+            return Ok(false);
+        };
+        let Some(view) = &pane.references else {
+            return Ok(false);
+        };
+        if view.kind == Kind::Stash {
+            return Ok(false);
+        }
+        let revision = if standalone {
+            OsString::from("HEAD")
+        } else if view.kind == Kind::Refs && pane.position == 0 {
+            OsString::from("--all")
+        } else if let Some(entry) = view.selected(pane.position) {
+            OsString::from(entry.oid.as_ref())
+        } else {
+            return Ok(true);
+        };
+        let mut history =
+            PaneState::new("main", Format::History, git_source(&[], Vec::new(), false));
+        history.reference_history_revision = Some(revision);
+        history.configure_reference_history(&self.config);
+        if let Source::Git { args, .. } = &history.source {
+            history.command = Some(self.start(self.context.read_only_command(args))?);
+        }
+        self.panes[1] = Some(history);
+        self.linked_oid = None;
+        if self.config.enabled(b"focus-child", true) {
+            self.focus = 1;
+        }
+        self.zoom = standalone;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descending_numeric_ref_suffixes_follow_tig_order() {
+        let mut labels = [b"ref-1".as_slice(), b"ref-9", b"ref-10", b"ref-9.1"];
+        labels.sort_by(|a, b| ref_order(a, b));
+        assert_eq!(
+            labels,
+            [b"ref-10".as_slice(), b"ref-9.1", b"ref-9", b"ref-1"]
+        );
+    }
+}
