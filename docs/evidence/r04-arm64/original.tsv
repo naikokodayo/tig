@@ -1,0 +1,12 @@
+case	c_exit	c_ok	c_fail	rust_exit	rust_ok	rust_fail
+reflog/default-test	0	1	0	0	0	1
+refs/branch-checkout-test	0	7	0	0	6	1
+refs/branch-tag-test	0	1	0	0	1	0
+refs/branch-var-test	0	3	0	0	3	0
+refs/default-test	0	2	0	0	2	0
+refs/filter-test	0	2	0	0	0	2
+refs/refresh-test	0	3	0	0	3	0
+refs/replace-test	0	2	0	0	1	1
+refs/start-on-line-test	0	1	0	0	1	0
+refs/worktree-test	0	1	0	0	1	0
+stash/start-on-line-test	0	1	0	0	1	0

@@ -163,6 +163,18 @@ impl Browser {
             b"quit" => return Ok(true),
             b"view-close" if self.closes_session() => return Ok(true),
             b"view-close-no-quit" if self.closes_session() => return Ok(false),
+            b"view-refs" | b"view-reflog" | b"view-stash" => {
+                let kind = match name {
+                    b"view-refs" => references::Kind::Refs,
+                    b"view-reflog" => references::Kind::Reflog,
+                    _ => references::Kind::Stash,
+                };
+                let args = args[1..].iter().cloned().map(OsString::from_vec).collect();
+                if let Err(error) = self.open_references(kind, args, None) {
+                    self.report(Some(error.to_string()));
+                }
+                return Ok(false);
+            }
             b"view-main" => KeyCode::Char('m'),
             b"view-log" => KeyCode::Char('l'),
             b"view-close" | b"view-close-no-quit" | b"back" => KeyCode::Char('q'),
@@ -589,6 +601,9 @@ impl Browser {
                     pending = Some(String::from_utf8_lossy(label.trim_ascii_start()).into_owned());
                     return None;
                 }
+                if let Some(value) = pane.reference_variable(name) {
+                    return Some(value);
+                }
                 Some(match name {
                     b"commit" | b"ref" => oid.into(),
                     b"revargs" => OsString::from_vec(
@@ -803,10 +818,11 @@ impl Browser {
                         .or(self.linked_oid.as_deref())
                         .unwrap_or("")
                 };
-                let label = if pane.label == "main" {
-                    "commit"
-                } else {
-                    "line"
+                let label = match pane.label {
+                    "main" => "commit",
+                    "refs" | "reflog" => "reference",
+                    "stash" => "stash",
+                    _ => "line",
                 };
                 let mut title = format!("[{}]", pane.label);
                 if !reference.is_empty() {
@@ -830,7 +846,9 @@ impl Browser {
                 } else {
                     (pane.top, pane.position, pane.rows.len())
                 };
-                if total > 0 {
+                if pane.label == "refs" && position != 0 {
+                    title.push_str(&format!(" - {label} {position} of {}", total - 1));
+                } else if total > 0 && pane.label != "refs" {
                     title.push_str(&format!(" - {label} {} of {total}", position + 1));
                 }
                 let percent = (top + height).min(total) * 100 / total.max(1);
@@ -843,7 +861,7 @@ impl Browser {
         let is_history = |index: usize| {
             self.panes[index]
                 .as_ref()
-                .is_some_and(|pane| pane.history.is_some())
+                .is_some_and(|pane| pane.history.is_some() || pane.references.is_some())
         };
         let truncate = |index: usize, line: &str, width: u16| {
             if is_history(index) {

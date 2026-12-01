@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 mod c03;
 #[path = "../../p03/history.rs"]
 mod history;
+mod r04;
 mod resources;
 
 const ROWS: u16 = 24;
@@ -415,12 +416,8 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             "p02-missing-object",
             None,
         ),
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unknown scenario",
-            ))
-        }
+        _ => r04::scenario(scenario)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown scenario"))?,
     };
     let (master, slave) = pty()?;
     let before = termios(&slave)?;
@@ -455,6 +452,12 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     }
     if profile {
         cmd.env("TIG_P03_RESOURCES", evidence.canonicalize()?);
+    }
+    if scenario.starts_with("r04-") {
+        cmd.env(
+            "GIT_TRACE2_EVENT",
+            evidence.canonicalize()?.join("git.jsonl"),
+        );
     }
     let trace = evidence.canonicalize()?.join("git-processes.txt");
     if terminal_case {
@@ -543,7 +546,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         None
     };
     let mut steps = true;
-    if matches!(scenario, "split" | "large-split") && response.is_some() {
+    if scenario == "r04-refresh" {
+        steps = ready.is_some() && r04::refresh(&mut session, repo, evidence)?;
+    } else if matches!(scenario, "split" | "large-split") && response.is_some() {
         let (end, history_tail) = if scenario == "split" {
             ("+p01-line-4096", "1146f170cf14d2022")
         } else {
@@ -1024,13 +1029,16 @@ fn main() -> io::Result<()> {
         return supervise(&args[1..]);
     }
     if let [option, binary, evidence] = args.as_slice() {
+        if option == "--r04" {
+            return r04::run(Path::new(binary), Path::new(evidence));
+        }
         if option == "--c03" {
             return c03::run(Path::new(binary), Path::new(evidence));
         }
     }
     let [binary, repo, evidence, scenario] = args.as_slice() else {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
-        eprintln!("       tig-pty-baseline --c03 BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --c03|--r04 BIN NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;
