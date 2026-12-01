@@ -2513,6 +2513,7 @@ dependencies = [
  "ratatui",
  "regex",
  "signal-hook 0.4.6",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

@@ -6,9 +6,10 @@ pub(super) use requests::External;
 
 use super::{
     blob,
+    cells::{self, clean},
     diff::{self, Patch, SHOW_ARGS},
     history::{self, History, HistoryOptions},
-    view::{clean, move_to, send_lines, send_rows},
+    view::{move_to, send_lines, send_rows},
 };
 use crate::{
     cli::{Launch, StdinRoute, View},
@@ -1119,7 +1120,7 @@ impl Browser {
         Ok(())
     }
 
-    pub(super) fn render(&self, views: &mut [AppView; 2], frame: &mut Frame<'_>) {
+    pub(super) fn render(&self, views: &mut [AppView; 2], frame: &mut Frame<'_>, colors: u32) {
         for (i, (view, area)) in views.iter_mut().zip(self.areas(frame.area())).enumerate() {
             if let Some(pane) = &self.panes[i]
                 && !area.is_empty()
@@ -1130,7 +1131,7 @@ impl Browser {
                 } else {
                     b"title-blur".as_slice()
                 };
-                let style = self.config.style(pane.label, title, "");
+                let style = cells::limit_colors(self.config.style(pane.label, title, ""), colors);
                 let help = pane.label == "help";
                 let title_y = if help {
                     area.y + area.height.saturating_sub(2)
@@ -1142,7 +1143,10 @@ impl Browser {
                     .set_style(Rect::new(area.x, title_y, area.width, 1), style);
                 let mut first_row = area.y + u16::from(!help);
                 if let Some(status) = &pane.status {
-                    let style = self.config.style(pane.label, b"status", status);
+                    let style = cells::limit_colors(
+                        self.config.style(pane.label, b"status", status),
+                        colors,
+                    );
                     let y = if help { area.bottom() - 1 } else { first_row };
                     frame
                         .buffer_mut()
@@ -1168,7 +1172,8 @@ impl Browser {
                     } else {
                         b"".as_slice()
                     };
-                    let style = self.config.style(pane.label, name, &row.text);
+                    let style =
+                        cells::limit_colors(self.config.style(pane.label, name, &row.text), colors);
                     let y = first_row + screen_row as u16;
                     frame
                         .buffer_mut()
