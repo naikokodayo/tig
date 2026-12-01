@@ -1088,9 +1088,13 @@ fn terminal_processes_gone(trace: &Path, scenario: &str, limit: Duration) -> io:
     }
 }
 
-fn c02_git_command(args: &[OsString]) -> io::Result<Option<&'static str>> {
+fn c02_git_command(
+    args: &[OsString],
+    env: impl Fn(&str) -> Option<OsString>,
+) -> io::Result<Option<&'static str>> {
     let mut rest = args;
     let mut no_pager = false;
+    let mut fsmonitor_arg = false;
     loop {
         match rest {
             [flag, tail @ ..] if flag == "--no-pager" => {
@@ -1098,11 +1102,14 @@ fn c02_git_command(args: &[OsString]) -> io::Result<Option<&'static str>> {
                 rest = tail;
             }
             [flag, value, tail @ ..] if flag == "-c" && value == "core.fsmonitor=false" => {
+                fsmonitor_arg = true;
                 rest = tail;
             }
             _ => break,
         }
     }
+    let no_pager = no_pager || env("GIT_PAGER").as_deref() == Some(OsStr::new("cat"));
+    let exact = |expected: &[&str]| rest.iter().eq(expected.iter().copied());
     match rest {
         [command, ..] if no_pager && command == "log" => Ok(Some("log")),
         [command, ..] if no_pager && command == "show" => Ok(Some("show")),
@@ -1112,6 +1119,50 @@ fn c02_git_command(args: &[OsString]) -> io::Result<Option<&'static str>> {
                 && head == "--head"
                 && deref == "--dereference" =>
         {
+            Ok(None)
+        }
+        _ if no_pager
+            && (exact(&["config", "--null", "--list"])
+                || exact(&["symbolic-ref", "-q", "HEAD"])
+                || exact(&["rev-parse", "--symbolic-full-name", "@{upstream}"])
+                || exact(&[
+                    "rev-parse",
+                    "--is-bare-repository",
+                    "--is-inside-work-tree",
+                    "--absolute-git-dir",
+                ])
+                || exact(&["rev-parse", "--show-toplevel"])) =>
+        {
+            Ok(None)
+        }
+        _ if no_pager
+            && exact(&[
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--branch",
+                "--ahead-behind",
+                "--renames",
+                "--untracked-files=all",
+                "--",
+            ]) =>
+        {
+            let fsmonitor_disabled = fsmonitor_arg
+                || (env("GIT_CONFIG_PARAMETERS").map_or(true, |value| value.is_empty())
+                    && env("GIT_CONFIG_COUNT")
+                        .and_then(|count| count.to_str()?.parse::<u32>().ok()?.checked_sub(1))
+                        .is_some_and(|slot| {
+                            env(&format!("GIT_CONFIG_KEY_{slot}")).as_deref()
+                                == Some(OsStr::new("core.fsmonitor"))
+                                && env(&format!("GIT_CONFIG_VALUE_{slot}")).as_deref()
+                                    == Some(OsStr::new("false"))
+                        }));
+            if !fsmonitor_disabled
+                || env("GIT_OPTIONAL_LOCKS").as_deref() != Some(OsStr::new("0"))
+                || env("GIT_NO_LAZY_FETCH").as_deref() != Some(OsStr::new("1"))
+            {
+                return Err(io::Error::other("unsafe C02 Git status environment"));
+            }
             Ok(None)
         }
         _ => Err(io::Error::other(format!(
@@ -1143,8 +1194,8 @@ fn c02_git_shim(argv0: &OsStr, args: &[OsString]) -> io::Result<()> {
     }
     let mut git = Command::new(real_git);
     git.args(args);
-    let Some(command) = c02_git_command(args)? else {
-        // The synchronous refs snapshot inherits the host group and runs in a read-only sandbox.
+    let Some(command) = c02_git_command(args, |name| std::env::var_os(name))? else {
+        // Preliminary commands retain the original group, sandbox and exit status.
         return Err(git.exec());
     };
     let pid = std::process::id();
@@ -1312,8 +1363,11 @@ mod tests {
 
     #[test]
     fn c02_classifies_git_prefixes_and_rejects_other_probes() {
-        let classify =
-            |args: &[&str]| c02_git_command(&args.iter().map(OsString::from).collect::<Vec<_>>());
+        let classify = |args: &[&str]| {
+            c02_git_command(&args.iter().map(OsString::from).collect::<Vec<_>>(), |_| {
+                None
+            })
+        };
         assert_eq!(classify(&["--no-pager", "log"]).unwrap(), Some("log"));
         assert_eq!(
             classify(&["-c", "core.fsmonitor=false", "--no-pager", "show"]).unwrap(),
@@ -1334,6 +1388,49 @@ mod tests {
         assert!(classify(&["--no-pager", "show-ref", "--delete"]).is_err());
         assert!(classify(&["--no-pager", "-c", "core.fsmonitor=hook", "log"]).is_err());
         assert!(classify(&["--no-pager", "-c", "show"]).is_err());
+        assert_eq!(
+            classify(&["--no-pager", "rev-parse", "--show-toplevel"]).unwrap(),
+            None
+        );
+        assert!(classify(&["--no-pager", "rev-parse", "--verify", "HEAD"]).is_err());
+        assert!(classify(&["--no-pager", "symbolic-ref", "HEAD", "refs/heads/other"]).is_err());
+        assert!(classify(&["--no-pager", "update-index", "--refresh"]).is_err());
+    }
+
+    #[test]
+    fn c02_status_requires_production_read_only_environment() {
+        let argv = [
+            "--no-pager",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--ahead-behind",
+            "--renames",
+            "--untracked-files=all",
+            "--",
+        ]
+        .map(OsString::from);
+        let safe_env = |name: &str| match name {
+            "GIT_PAGER" => Some("cat".into()),
+            "GIT_OPTIONAL_LOCKS" => Some("0".into()),
+            "GIT_NO_LAZY_FETCH" | "GIT_CONFIG_COUNT" => Some("1".into()),
+            "GIT_CONFIG_KEY_0" => Some("core.fsmonitor".into()),
+            "GIT_CONFIG_VALUE_0" => Some("false".into()),
+            _ => None,
+        };
+        assert_eq!(c02_git_command(&argv, safe_env).unwrap(), None);
+        assert!(c02_git_command(&argv, |_| None).is_err());
+        let parameters = |name: &str| match name {
+            "GIT_CONFIG_PARAMETERS" => Some("'core.fsmonitor'='true'".into()),
+            _ => safe_env(name),
+        };
+        assert!(c02_git_command(&argv, parameters).is_err());
+        let prefixed = [OsString::from("-c"), OsString::from("core.fsmonitor=false")]
+            .into_iter()
+            .chain(argv)
+            .collect::<Vec<_>>();
+        assert_eq!(c02_git_command(&prefixed, parameters).unwrap(), None);
     }
 
     #[test]
