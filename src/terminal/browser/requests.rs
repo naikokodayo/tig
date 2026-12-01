@@ -481,7 +481,7 @@ impl Browser {
                         )
                     } else if option == b"line-number" {
                         let pane = self.panes[self.focus].as_mut().unwrap();
-                        pane.configure_display(&self.config);
+                        pane.configure_display(&self.config, usize::from(area.width));
                         let value: &[u8] = if pane.number_interval.is_some() {
                             b"no"
                         } else {
@@ -1083,10 +1083,10 @@ impl Browser {
                 && !areas[i].is_empty()
             {
                 let height = usize::from(areas[i].height.saturating_sub(1));
-                pane.configure_display(&self.config);
                 let separator =
                     u16::from(pane.label == "diff" && i == 1 && areas[1].x > areas[0].x);
                 let width = usize::from(areas[i].width.saturating_sub(separator));
+                pane.configure_display(&self.config, width);
                 pane.align_viewport(width, height);
                 panes[i].extend(pane.visible_rows(width, height).map(|(_, text)| text));
                 panes[i].resize(height, String::new());

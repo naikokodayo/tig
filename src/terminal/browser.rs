@@ -91,6 +91,10 @@ struct PaneState {
     ascii_ref_numbers: bool,
     center_reference: bool,
     tab_size: usize,
+    columns: Vec<cells::Column>,
+    truncation: String,
+    id_width: usize,
+    path_separator: char,
     wrap: bool,
     segment: usize,
     top_segment: usize,
@@ -137,6 +141,10 @@ impl PaneState {
             ascii_ref_numbers: false,
             center_reference: false,
             tab_size: 8,
+            columns: Vec::new(),
+            truncation: "~".into(),
+            id_width: 7,
+            path_separator: '|',
             wrap: false,
             segment: 0,
             top_segment: 0,
@@ -205,8 +213,37 @@ impl PaneState {
         self.history = Some(history);
     }
 
-    fn configure_display(&mut self, config: &Config) {
+    fn configure_display(&mut self, config: &Config, width: usize) {
         self.tab_size = config.tab_size();
+        let (scope, defaults): (&[u8], &[&[u8]]) = match self.label {
+            "tree" => (
+                b"tree-view",
+                &[b"mode", b"author", b"file-size", b"date", b"file-name"],
+            ),
+            "grep" => (b"grep-view", &[b"file-name", b"line-number", b"text"]),
+            "refs" => (b"refs-view", &[b"date", b"author", b"ref", b"commit-title"]),
+            _ => (b"", &[]),
+        };
+        if !scope.is_empty() {
+            self.columns = cells::columns(config, scope, width, defaults);
+            self.id_width = config
+                .value(b"id-width")
+                .and_then(|bytes| std::str::from_utf8(bytes).ok()?.parse::<usize>().ok())
+                .filter(|&width| width > 0)
+                .unwrap_or(7)
+                .min(64);
+            self.path_separator =
+                if matches!(config.value(b"line-graphics"), Some(b"utf-8" | b"utf8")) {
+                    '│'
+                } else {
+                    '|'
+                };
+            self.truncation = config
+                .value(b"truncation-delimiter")
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .unwrap_or("~")
+                .into();
+        }
         if self.label == "help" {
             return;
         }
@@ -428,6 +465,9 @@ impl PaneState {
         if self.paths.is_some() {
             return self.display_path_row(i);
         }
+        if self.label == "refs" {
+            return self.display_ref_row(i);
+        }
         let text = self
             .history
             .as_ref()
@@ -452,7 +492,14 @@ impl PaneState {
     }
 
     fn parts(&self, row: usize, width: usize) -> Vec<String> {
-        super::pager::wrap(self.display_row(row), width, row != 0)
+        let text = &self.rows[row].text;
+        if (self.format == Format::Blob || self.label == "pager")
+            && self.number_interval.is_none()
+            && text.contains('\t')
+        {
+            return super::pager::wrap(text, width, row != 0, Some(self.tab_size));
+        }
+        super::pager::wrap(&self.display_row(row), width, row != 0, None)
     }
 
     fn move_wrapped(&mut self, width: usize, forward: bool, mut count: usize) {
@@ -1503,7 +1550,7 @@ impl Browser {
             if let Some(pane) = pane
                 && !area.is_empty()
             {
-                pane.configure_display(&self.config);
+                pane.configure_display(&self.config, usize::from(area.width));
                 pane.update(view, i == self.focus, area)?;
             } else {
                 view.set_focused(false);
