@@ -788,7 +788,8 @@ impl Browser {
 
     fn start_path(&mut self, mut pane: PaneState) -> io::Result<PaneState> {
         if let Source::Git { args, stdin } = &pane.source {
-            pane.command = Some(self.start(self.context.command(args, *stdin))?);
+            let command = self.context.command(args, *stdin);
+            self.start_diff_read(&mut pane, command)?;
         }
         Ok(pane)
     }

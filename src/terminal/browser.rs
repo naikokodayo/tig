@@ -12,6 +12,7 @@ use super::{
     blob,
     cells::{self, clean},
     diff::{self, Patch, SHOW_ARGS},
+    highlight,
     history::{self, History, HistoryOptions},
     view::{move_to, send_lines, send_rows},
 };
@@ -79,6 +80,8 @@ struct PaneState {
     input: Option<File>,
     partial: Vec<u8>,
     patch: Patch,
+    highlight: Option<highlight::Output>,
+    highlight_colors: std::collections::BTreeMap<usize, highlight::Colors>,
     diff_revision: Option<String>,
     blame_diff_path: Option<(std::path::PathBuf, OsString)>,
     pending_patch_line: Option<(OsString, usize, usize)>,
@@ -120,6 +123,8 @@ impl PaneState {
             input: None,
             partial: Vec::new(),
             patch: Patch::default(),
+            highlight: None,
+            highlight_colors: Default::default(),
             diff_revision: None,
             blame_diff_path: None,
             pending_patch_line: None,
@@ -229,6 +234,17 @@ impl PaneState {
             }
             return;
         }
+        let sanitized;
+        let line = if let Some(output) = &mut self.highlight {
+            let (bytes, colors) = output.line(line);
+            if !colors.is_empty() {
+                self.highlight_colors.insert(self.rows.len(), colors);
+            }
+            sanitized = bytes;
+            &sanitized
+        } else {
+            line
+        };
         let bytes = line;
         let line = String::from_utf8_lossy(bytes);
         match self.format {
@@ -354,6 +370,12 @@ impl PaneState {
                         .and_then(std::ffi::OsStr::to_str)
                         .or_else(|| self.patch.commit_at(self.position))
                         .or_else(|| self.selected_oid())
+                        .or_else(|| {
+                            (self.label == "diff"
+                                && self.highlight.is_some()
+                                && !self.rows.is_empty())
+                            .then_some("HEAD")
+                        })
                 })
                 .map(Into::into)
         })
@@ -723,11 +745,17 @@ impl Browser {
         match &pane.source {
             Source::Status => app.load_status(&mut pane)?,
             Source::Input => {
-                pane.input = Some(File::from(io::stdin().as_fd().try_clone_to_owned()?))
+                let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+                if let Some(mut filter) = app.diff_filter(&pane) {
+                    filter.stdin(input);
+                    app.start_highlight(&mut pane, None, filter)?;
+                } else {
+                    pane.input = Some(input);
+                }
             }
             Source::Git { args, stdin } => {
                 let command = app.context.command(args, *stdin);
-                pane.command = Some(app.start(command)?);
+                app.start_diff_read(&mut pane, command)?;
             }
         }
         app.panes[focus] = Some(pane);
@@ -743,6 +771,74 @@ impl Browser {
             Arc::clone(&self.wake),
         )?;
         Ok((self.next_id, child))
+    }
+
+    fn diff_filter(&self, pane: &PaneState) -> Option<Command> {
+        if pane.stage.is_some()
+            || !matches!(pane.format, Format::Diff | Format::Text)
+            || (pane.format == Format::Text && pane.label != "pager")
+        {
+            return None;
+        }
+        let word_diff = self.config.enabled(b"word-diff", false)
+            || matches!(&pane.source, Source::Git { args, .. } if args.iter().take_while(|arg| *arg != "--").any(|arg| {
+                let arg = arg.as_encoded_bytes();
+                arg == b"--word-diff" || arg.starts_with(b"--word-diff=") && arg != b"--word-diff=none"
+            }));
+        (!word_diff)
+            .then(|| {
+                highlight::command(
+                    &self.config,
+                    &self.context,
+                    self.panes[0]
+                        .as_ref()
+                        .is_some_and(|pane| pane.references.is_some()),
+                )
+            })
+            .flatten()
+    }
+
+    fn start_highlight(
+        &mut self,
+        pane: &mut PaneState,
+        command: Option<Command>,
+        filter: Command,
+    ) -> io::Result<()> {
+        pane.highlight = Some(highlight::Output::default());
+        self.next_id += 1;
+        let id = self.next_id;
+        let name = filter.get_program().to_string_lossy().into_owned();
+        let result = ReadProcess::spawn_filtered(
+            id,
+            command,
+            filter,
+            self.sender.clone(),
+            Arc::clone(&self.wake),
+        );
+        match result {
+            Ok(process) => pane.command = Some((id, process)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                pane.status = Some(format!("Failed to run the diff-highlight program: {name}"));
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    fn start_diff_read(&mut self, pane: &mut PaneState, command: Command) -> io::Result<()> {
+        pane.highlight = None;
+        pane.highlight_colors.clear();
+        if let Some(filter) = self.diff_filter(pane) {
+            self.start_highlight(pane, Some(command), filter)
+        } else {
+            pane.command = Some(self.start(command)?);
+            Ok(())
+        }
     }
 
     pub(super) fn input_fd(&self) -> libc::c_int {
@@ -834,6 +930,8 @@ impl Browser {
                     pane.finish();
                     if pane.format == Format::Grep && output.status.code() == Some(1) {
                         pane.status = Some("No matches found".into());
+                    } else if !output.status.success() && pane.highlight.is_some() {
+                        pane.status = Some("Failed to run the diff-highlight program".into());
                     } else if !output.status.success()
                         && (pane.format == Format::Blob
                             || pane.stage.is_some()
@@ -1013,7 +1111,7 @@ impl Browser {
         pane.diff_revision = Some(oid.into());
         self.panes[1] = None;
         self.previous_detail = None;
-        pane.command = Some(self.start(command)?);
+        self.start_diff_read(&mut pane, command)?;
         self.linked_oid = Some(oid.into());
         self.panes[1] = Some(pane);
         if focus && self.config.enabled(b"focus-child", true) {
@@ -1105,8 +1203,9 @@ impl Browser {
             pane.partial.clear();
             pane.patch = Patch::default();
             pane.status = None;
-            let load = self.start(command)?;
-            self.panes[self.focus].as_mut().unwrap().command = Some(load);
+            let mut pane = self.panes[self.focus].take().unwrap();
+            self.start_diff_read(&mut pane, command)?;
+            self.panes[self.focus] = Some(pane);
         } else {
             pane.status = Some("This view can not be refreshed".into());
         }
@@ -1402,7 +1501,17 @@ impl Browser {
                 } else {
                     Box::new((pane.top..pane.rows.len()).take(visible))
                 };
+                let mut previous = None;
+                let mut segment = 0;
                 for (screen_row, index) in indices.enumerate() {
+                    segment = if previous == Some(index) {
+                        segment + 1
+                    } else if index == pane.top {
+                        pane.top_segment
+                    } else {
+                        0
+                    };
+                    previous = Some(index);
                     let row = &pane.rows[index];
                     let name = if index == pane.position && i == self.focus {
                         b"cursor".as_slice()
@@ -1417,6 +1526,52 @@ impl Browser {
                     frame
                         .buffer_mut()
                         .set_style(Rect::new(area.x, y, area.width, 1), style);
+                    if let Some(spans) = pane.highlight_colors.get(&index) {
+                        let width = usize::from(area.width);
+                        let text_width = cells::width(&clean(&row.text, pane.tab_size));
+                        let prefix_width =
+                            cells::width(&pane.display_row(index)).saturating_sub(text_width);
+                        let (from, to, marker) = if pane.wrap {
+                            let parts = pane.parts(index, width);
+                            let marker = |i: usize| {
+                                usize::from(
+                                    i > 0 && index > 0 && width > 1 && parts[i].starts_with('+'),
+                                )
+                            };
+                            let from: usize = (0..segment)
+                                .map(|i| cells::width(&parts[i]).saturating_sub(marker(i)))
+                                .sum();
+                            let marker = marker(segment);
+                            let to = from + cells::width(&parts[segment]).saturating_sub(marker);
+                            (from, to, marker)
+                        } else {
+                            (0, width, 0)
+                        };
+                        for (range, style) in spans {
+                            let (Some(prefix), Some(end_prefix)) =
+                                (row.text.get(..range.start), row.text.get(..range.end))
+                            else {
+                                continue;
+                            };
+                            let start = (prefix_width
+                                + cells::width(&clean(prefix, pane.tab_size)))
+                            .max(from);
+                            let end = (prefix_width
+                                + cells::width(&clean(end_prefix, pane.tab_size)))
+                            .min(to);
+                            if start < end {
+                                frame.buffer_mut().set_style(
+                                    Rect::new(
+                                        area.x + (start - from + marker) as u16,
+                                        y,
+                                        (end - start) as u16,
+                                        1,
+                                    ),
+                                    cells::limit_colors(*style, colors),
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

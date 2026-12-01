@@ -63,7 +63,7 @@ impl Context {
         command
     }
 
-    fn sandboxed_command(&self, program: impl AsRef<OsStr>) -> Command {
+    pub(crate) fn sandboxed_command(&self, program: impl AsRef<OsStr>) -> Command {
         // Git config can invoke filters and helpers even during a read.
         let mut command = Command::new("/usr/bin/sandbox-exec");
         command.args([

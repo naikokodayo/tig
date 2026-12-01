@@ -3,6 +3,7 @@ mod blob;
 mod browser;
 mod cells;
 mod diff;
+mod highlight;
 mod history;
 mod pager;
 mod script;

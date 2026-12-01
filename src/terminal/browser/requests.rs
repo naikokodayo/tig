@@ -531,7 +531,10 @@ impl Browser {
             || pane.blame_diff_path.is_some() && option == b"file-filter"
             || pane.format == Format::Diff
                 && matches!(pane.source, Source::Git { stdin: false, .. })
-                && matches!(option, b"diff-context" | b"diff-options" | b"mailmap")
+                && matches!(
+                    option,
+                    b"diff-context" | b"diff-options" | b"mailmap" | b"diff-highlight"
+                )
         {
             self.refresh()?;
         } else if matches!(pane.label, "main" | "log")
