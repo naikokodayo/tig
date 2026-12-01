@@ -43,25 +43,6 @@ pub(super) fn move_to(key: KeyCode, pos: usize, page: usize, last: usize) -> usi
     }
 }
 
-pub(super) fn clean(line: &str, tab_size: usize) -> String {
-    let mut display = String::with_capacity(line.len());
-    let mut column = 0;
-    for ch in line.chars() {
-        match ch {
-            '\t' => {
-                let spaces = tab_size - column % tab_size;
-                display.extend(std::iter::repeat_n(' ', spaces));
-                column += spaces;
-                continue;
-            }
-            ch if ch.is_control() => display.push('�'),
-            ch => display.push(ch),
-        }
-        column += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
-    }
-    display
-}
-
 pub(super) fn send_lines(
     view: &mut AppView,
     label: &str,

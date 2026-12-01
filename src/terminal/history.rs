@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use super::cells;
 use crate::{
     config::Config,
     graph::{Graph, Mode},
 };
-use ratatui::{style::Style, text::Span};
 use std::{borrow::Cow, ffi::OsString, os::unix::ffi::OsStrExt, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,7 +200,7 @@ impl History {
         }
         if self.options.author {
             text.push_str(&author);
-            let width = Span::raw(author.as_ref()).width();
+            let width = cells::width(&author);
             self.author_width = self.author_width.max(width);
             self.author_columns.push((text.len(), width));
             text.push(' ');
@@ -264,17 +264,6 @@ impl History {
             Cow::Borrowed(text)
         }
     }
-}
-
-pub(super) fn truncate(text: &str, width: usize) -> String {
-    let span = Span::raw(text);
-    let mut remaining = width;
-    span.styled_graphemes(Style::default())
-        .map_while(|grapheme| {
-            remaining = remaining.checked_sub(Span::raw(grapheme.symbol).width())?;
-            Some(grapheme.symbol)
-        })
-        .collect()
 }
 
 pub(super) fn log_command(options: HistoryOptions, args: &[OsString]) -> Vec<OsString> {
@@ -402,7 +391,7 @@ mod tests {
             history.display(0, &first),
             "2010-04-07 05:37 -0500 作者   o [master] {origin/HEAD} <v1.0> Subject"
         );
-        assert_eq!(truncate("作者 a", 4), "作者");
+        assert_eq!(cells::truncate("作者 a", 4), "作者");
     }
 
     #[test]
