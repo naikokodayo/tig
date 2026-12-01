@@ -150,6 +150,20 @@ impl Browser {
         }
         self.command_keys.clear();
         if let Some(request) = request {
+            if self.config.pick && request[0] == crate::config::PICK_COMMIT {
+                let pane = self.panes[self.focus].as_ref().unwrap();
+                self.picked = if pane.local_selection().is_some() {
+                    // The upstream main view exposes a null commit ID for local changes.
+                    Some("0".repeat(40))
+                } else {
+                    pane.selected_oid()
+                        .filter(|oid| {
+                            oid.len() == 40 && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                        .map(str::to_owned)
+                };
+                return Ok(true);
+            }
             return self.request(&request, area);
         }
         if key.modifiers.is_empty()

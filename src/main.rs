@@ -9,37 +9,51 @@ mod graph;
 mod terminal;
 
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     process::ExitCode,
 };
 
-fn run() -> io::Result<()> {
-    let launch = cli::parse(
-        std::env::args_os().skip(1),
+fn run(args: impl Iterator<Item = std::ffi::OsString>, pick: bool) -> io::Result<bool> {
+    let mut launch = cli::parse(
+        args,
         io::stdin().is_terminal()
-            || std::env::var_os("TIG_SCRIPT").is_some_and(|path| path.is_empty()),
+            || (!pick && std::env::var_os("TIG_SCRIPT").is_some_and(|path| path.is_empty())),
     )
     .map_err(io::Error::other)?;
+    launch.pick = pick;
     let context = launch.context(&std::env::current_dir()?)?;
-    match launch.view {
-        cli::View::Help => {
-            println!(
-                "tig {}\n\nUsage: tig [options] [revs] [--] [paths]\n       tig show [options] [revs] [--] [paths]\n       tig < [git command output]\n\nOptions: +<number>, -C <path>, -h/--help, -v/--version",
-                env!("CARGO_PKG_VERSION")
-            );
-            Ok(())
+    let info = match launch.view {
+        cli::View::Help => format!(
+            "tig {}\n\nUsage: tig [options] [revs] [--] [paths]\n       tig show [options] [revs] [--] [paths]\n       tig < [git command output]\n\nOptions: +<number>, -C <path>, -h/--help, -v/--version",
+            env!("CARGO_PKG_VERSION")
+        ),
+        cli::View::Version => format!("tig version {}", env!("CARGO_PKG_VERSION")),
+        _ => {
+            if let Some(oid) = terminal::run(launch, context)? {
+                writeln!(io::stdout().lock(), "{oid}")?;
+                return Ok(true);
+            }
+            if pick {
+                writeln!(io::stderr().lock())?;
+            }
+            return Ok(!pick);
         }
-        cli::View::Version => {
-            println!("tig version {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        _ => terminal::run(launch, context),
+    };
+    if pick {
+        writeln!(io::stderr().lock(), "{info}\n")?;
+    } else {
+        writeln!(io::stdout().lock(), "{info}")?;
     }
+    Ok(!pick)
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+    let mut args = std::env::args_os().skip(1).peekable();
+    let pick =
+        env!("CARGO_BIN_NAME") == "tig-pick" || args.next_if(|arg| arg == "--tig-pick").is_some();
+    match run(args, pick) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("tig: {error}");
             ExitCode::FAILURE

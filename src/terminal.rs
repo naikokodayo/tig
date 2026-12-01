@@ -14,7 +14,11 @@ use self::{
     script::{Script, Step},
     view::Pane,
 };
-use crate::{cli::Launch, config::Config, git::Context};
+use crate::{
+    cli::{Launch, StdinRoute, View},
+    config::Config,
+    git::Context,
+};
 use nsh_platform_tui::{AppOptions, AppView, ColorDepth, Root};
 use ratatui::{
     backend::CrosstermBackend,
@@ -142,12 +146,34 @@ fn require_foreground(fd: libc::c_int) -> io::Result<()> {
     }
 }
 
-pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
-    let config = Config::load(&context)?;
+pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>> {
+    let pick = launch.pick;
+    let config = Config::load(&context, pick)?;
     let mut script = Script::load(&context.cwd)?;
     let display = std::env::var_os("TIG_NO_DISPLAY").is_none();
-    let path = controlling_tty()?;
-    let tty = OpenOptions::new().read(true).write(true).open(&path)?;
+    let (path, tty) = controlling_tty()
+        .and_then(|path| {
+            let tty = OpenOptions::new().read(true).write(true).open(&path)?;
+            Ok((path, tty))
+        })
+        .map_err(|error| {
+            if pick {
+                io::Error::other("Failed to open tty for input")
+            } else {
+                error
+            }
+        })?;
+    if pick && launch.stdin != StdinRoute::Pager && context.discover()?.is_none() {
+        return Err(io::Error::other(
+            if launch.view == View::Main
+                && matches!(launch.stdin, StdinRoute::Raw | StdinRoute::Git)
+            {
+                "No revisions match the given arguments."
+            } else {
+                "Not a git repository"
+            },
+        ));
+    }
     let fd = tty.as_raw_fd();
     require_foreground(fd)?;
     let (mut reader, writer) = UnixStream::pair()?;
@@ -263,11 +289,14 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
         if signal != 0 {
             screen.leave()?;
             drop(app);
+            if pick && matches!(signal, SIGHUP | SIGTERM) {
+                return Ok(None);
+            }
             if signal == SIGTERM {
                 // The upstream terminal exits with status 1 after SIGTERM.
                 std::process::exit(libc::EXIT_FAILURE);
             }
-            return low_level::emulate_default_handler(signal);
+            return low_level::emulate_default_handler(signal).map(|()| None);
         }
         if stop.swap(0, Ordering::Relaxed) != 0 {
             screen.leave()?;
@@ -348,7 +377,8 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
                 }
             }
             if external.exit {
-                return screen.leave();
+                screen.leave()?;
+                return Ok(None);
             }
             if external.editor && !matches!(&result, Ok(None)) {
                 app.disable_editor_line_number();
@@ -398,7 +428,8 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
                         Step::Command(line) => app.command_line(&line, viewport(size))?,
                     };
                     if quit {
-                        return screen.leave();
+                        screen.leave()?;
+                        return Ok(None);
                     }
                     app.update(&mut views, viewport(size))?;
                     dirty = true;
@@ -437,7 +468,8 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
                     if ctrl && key.code == KeyCode::Char('z') {
                         stop.store(1, Ordering::Relaxed);
                     } else if app.dispatch_key(key, viewport(size))? {
-                        return screen.leave();
+                        screen.leave()?;
+                        return Ok(app.picked.take());
                     } else {
                         app.update(&mut views, viewport(size))?;
                         dirty = true;
