@@ -257,6 +257,52 @@ pub(super) fn run(binary: &Path, evidence: &Path) -> io::Result<()> {
     reflog.resumed(before)?;
     reflog.finish(true)?;
 
+    fs::write(repo.join(&name), b"cross staged modification\n")?;
+    let mut cross = Probe::new(&binary, &nested, &evidence, "w01-w02-cross", &["status"])?;
+    cross.visible("quo'te")?;
+    cross.send(b":/quo'te\r")?;
+    cross.visible("Press u to stage")?;
+    let before = cross.session.transcript.len();
+    cross.send(b"e")?;
+    cross.resumed(before)?;
+    cross.verify_argv(&repo, &[name.as_bytes()])?;
+    while cross.session.read(30)? {}
+    cross.send(b":5\ru")?;
+    assert!(
+        cross
+            .session
+            .wait_for(Instant::now(), |screen| {
+                screen
+                    .split_once("Changes to be committed:")
+                    .and_then(|(_, sections)| sections.split_once("Changes not staged for commit:"))
+                    .is_some_and(|(staged, _)| staged.contains("quo'te"))
+            })?
+            .is_some(),
+        "stage write must appear above the unstaged section"
+    );
+    assert_eq!(
+        text_git(&repo, &["diff", "--cached", "--name-only", "-z"])?,
+        [name.as_bytes(), b"\0"].concat()
+    );
+    cross.send(b":view-refs\r")?;
+    cross.visible("next-w02")?;
+    cross.send(b":3\rC")?;
+    cross.visible("Run ")?;
+    let before = cross.session.transcript.len();
+    cross.send(b"y")?;
+    cross.received(before, b"Press Enter to continue")?;
+    assert_eq!(head()?, b"main\n");
+    assert_eq!(
+        text_git(&repo, &["diff", "--cached", "--name-only", "-z"])?,
+        [name.as_bytes(), b"\0"].concat()
+    );
+    assert_eq!(fs::read(repo.join(&name))?, b"cross staged modification\n");
+    let before = cross.session.transcript.len();
+    cross.send(b"\r")?;
+    cross.resumed(before)?;
+    cross.finish(true)?;
+    text_git(&repo, &["reset", "--hard", "HEAD"])?;
+
     let worktree = evidence.join("linked");
     text_git(
         &repo,

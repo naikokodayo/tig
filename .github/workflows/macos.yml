@@ -1,30 +1,52 @@
-name: macOS
+name: macOS arm64
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
-  install:
-    runs-on: macos-latest
-    if: github.ref == 'refs/heads/master'
-
-    strategy:
-      matrix:
-        compiler: [clang, gcc]
-
-    steps:
-      - name: Install latest Tig
-        run: HOMEBREW_CC=${{ matrix.compiler }} HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 brew install --HEAD tig
-
-  ci:
-    runs-on: macos-latest
-
+  candidate:
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
-      - name: Test Tig
-        shell: 'script -q typescript sh {0}' # Workaround to get a TTY, see https://github.com/gfx/example-github-actions-with-tty
+      - name: Select Rust 1.97.0
         run: |
-          set -e
-          HOMEBREW_NO_ASK=1 brew install asciidoc autoconf automake coreutils gnu-sed ncurses xmlto
-          export LDFLAGS="-L$HOMEBREW_PREFIX/opt/ncurses/lib -L$HOMEBREW_PREFIX/opt/readline/lib -L$HOMEBREW_PREFIX/opt/pcre2/lib"
-          export CPPFLAGS="-I$HOMEBREW_PREFIX/opt/ncurses/include -I$HOMEBREW_PREFIX/opt/readline/include -I$HOMEBREW_PREFIX/opt/pcre2/include"
-          TIG_BUILD=autoconf tools/travis.sh
+          test "$(uname -m)" = arm64
+          rustup toolchain install 1.97.0 --profile minimal
+      - name: Test and install Rust Tig
+        run: |
+          export RUSTC="$(rustup which --toolchain 1.97.0 rustc)"
+          cargo="$(rustup which --toolchain 1.97.0 cargo)"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/tig-target"
+          "$cargo" test --locked --release
+          "$cargo" install --locked --path . --bin tig --root "$RUNNER_TEMP/tig-install"
+          test "$(lipo -archs "$RUNNER_TEMP/tig-install/bin/tig")" = arm64
+          "$RUNNER_TEMP/tig-install/bin/tig" --version
+          test ! -e "$RUNNER_TEMP/tig-install/bin/test-graph"
+          "$cargo" build --locked --release --bin test-graph
+      - name: Compare installed candidate with frozen upstream
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/jonas/tig.git d0e095978f15f90f273cb3dc7c496d65d290afe6
+          brew install ncurses readline pcre2
+          rustc="$(rustup which --toolchain 1.97.0 rustc)"
+          "$rustc" --edition 2021 tools/compat/k02.rs -o "$RUNNER_TEMP/tig-k02"
+          "$RUNNER_TEMP/tig-k02" "$RUNNER_TEMP/tig-paired" \
+            "$RUNNER_TEMP/tig-install/bin/tig" "$RUNNER_TEMP/tig-target/release/test-graph"
+      - name: Preserve paired results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tig-k02-arm64
+          path: |
+            ${{ runner.temp }}/tig-paired/inventory.txt
+            ${{ runner.temp }}/tig-paired/*.log
+            ${{ runner.temp }}/tig-paired/results.tsv
+      - name: Verify uninstall
+        if: always()
+        run: |
+          if test -x "$RUNNER_TEMP/tig-install/bin/tig"; then
+            cargo="$(rustup which --toolchain 1.97.0 cargo)"
+            "$cargo" uninstall --root "$RUNNER_TEMP/tig-install" --bin tig tig
+            test ! -e "$RUNNER_TEMP/tig-install/bin/tig"
+          fi

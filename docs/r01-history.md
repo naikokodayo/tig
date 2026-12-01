@@ -31,3 +31,10 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 - macOS arm64 上按上节命令构建，通过 13 条 Rust 单测。固定 C 与 Rust 在独立 `PATH` 中以原脚本复跑 `script/comment-test` 和 `main/search-test`。双方均通过全部 9 条原断言，生成的 9 份屏幕文件逐字节相同。
 - Rust 图工具再次通过原有 23 条图断言。ASan 专属用例由原框架跳过。
 - 原 PTY 驱动的 `small` 和 `large-history` 均通过，后者显示首条并完整尾跳至第 100,000 条。另用 Git shim 写出首条后延迟关闭管道，验证首行在 Git 仍运行时已绘制，退出时回收进程。该轮只用于功能 smoke，发布性能门仍按 P04 的正式口径复跑。
+
+## 统一基线的管道与引用补验
+
+从 `ee3b7ca13b898e154e33f5bcba3b92afd41fed90` 复跑。主历史保留 `--no-walk` 与 `--stdin` 的 Git 参数语义，关闭该组合的拓扑图。主历史和 reflog 通过完整 OID 接入 R04 的同一只读引用快照与排序。显式设置的 `TIG_LS_REMOTE` 沿用 R04 的 argv 解析和沙箱。替换提交使用原 OID 和替换装饰，`main-view-id=yes` 显示短 ID。引用元数据独立于历史流，提交流继续按批次进入 NSH。
+
+- 固定 C 与锁定的 Rust 1.97 arm64 产物在独立 `PATH` 中分别运行原 `main/stdin-test`、`refs/filter-test`、`refs/replace-test`、`reflog/default-test`、`script/comment-test` 和 `main/search-test`。仅为夹具进程设置 `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=master`，使初始分支匹配原断言。每侧 15/15 原断言通过，其中 comment/search 的 9 份屏幕逐字节相同，其余 6 份中有 5 份仅空白不同。冻结 C 与 Rust 图工具各通过 23/23 原图断言，ASan 专属脚本仍由原框架跳过。
+- Rust 单测 23/23。原 PTY 驱动的小仓库和十万提交 smoke 通过，后者完整尾跳至 100,000 条。延迟 Git shim 确认首条在历史管道关闭前已绘制，退出后进程回收。此轮只覆盖上述差分和 smoke，正式发布门另行验证。

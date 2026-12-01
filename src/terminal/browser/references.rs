@@ -72,32 +72,6 @@ fn entry(line: &[u8]) -> Option<Entry> {
     })
 }
 
-fn decorations(raw: &[u8]) -> String {
-    let text = String::from_utf8_lossy(raw);
-    let mut names: Vec<_> = text
-        .split(", ")
-        .filter_map(|name| {
-            let name = name.strip_prefix("HEAD -> ").unwrap_or(name);
-            if let Some(name) = name.strip_prefix("refs/heads/") {
-                Some((0, name, '[', ']'))
-            } else if let Some(name) = name.strip_prefix("refs/remotes/") {
-                Some((1, name, '{', '}'))
-            } else {
-                name.strip_prefix("tag: refs/tags/")
-                    .map(|name| (2, name, '<', '>'))
-            }
-        })
-        .collect();
-    names.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| ref_order(a.1.as_bytes(), b.1.as_bytes()))
-    });
-    names
-        .into_iter()
-        .map(|(_, name, start, end)| format!("{start}{name}{end} "))
-        .collect()
-}
-
 fn reflog_branch(mut refs: &[u8]) -> OsString {
     let mut branch: Option<&[u8]> = None;
     let mut remote: Option<&[u8]> = None;
@@ -145,31 +119,18 @@ fn ref_order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
         .then_with(|| a.cmp(b))
 }
 
-fn list(
-    context: &Context,
-    config: &Config,
-    args: &[OsString],
-    format: &str,
-) -> io::Result<(String, Vec<Entry>)> {
-    let filter = args
-        .iter()
-        .rev()
-        .find(|arg| {
-            matches!(
-                arg.as_bytes().split(|&byte| byte == b'=').next().unwrap(),
-                b"--tags" | b"--branches" | b"--remotes" | b"--all"
-            )
-        })
-        .and_then(|arg| arg.as_bytes().split(|&byte| byte == b'=').next());
-    let title = match filter {
-        Some(b"--tags") => "All tags",
-        Some(b"--branches") => "All branches",
-        Some(b"--remotes") => "All remotes",
-        _ => "All references",
-    };
+struct NamedRef {
+    rank: u8,
+    key: OsString,
+    name: OsString,
+    oid: Arc<str>,
+    visible: bool,
+}
+
+fn named_refs(context: &Context, config: &Config) -> io::Result<Vec<NamedRef>> {
     let refs = context.refs()?;
     if refs.is_empty() {
-        return Ok((title.into(), Vec::new()));
+        return Ok(Vec::new());
     }
     let symbolic = |args: &[&str]| -> io::Result<Vec<u8>> {
         let output = context.read_only_command(args).output()?;
@@ -179,24 +140,6 @@ fn list(
     let head = head.strip_suffix(b"\n").unwrap_or(&head);
     let upstream = symbolic(&["rev-parse", "--symbolic-full-name", "@{upstream}"])?;
     let upstream = upstream.strip_suffix(b"\n").unwrap_or(&upstream);
-    let metadata = git(
-        context,
-        &[
-            "log".into(),
-            "--all".into(),
-            "--no-color".into(),
-            "--no-show-signature".into(),
-            "--no-notes".into(),
-            "--decorate-refs=".into(),
-            "--simplify-by-decoration".into(),
-            format!("--format={format}").into(),
-        ],
-    )?;
-    let metadata: HashMap<_, _> = metadata
-        .split(|&byte| byte == b'\n')
-        .filter_map(entry)
-        .map(|item| (item.oid.clone(), item))
-        .collect();
     let by_name: HashMap<_, _> = refs
         .iter()
         .map(|r| (r.name.as_bytes(), r.oid.as_slice()))
@@ -205,7 +148,7 @@ fn list(
         .iter()
         .filter_map(|reference| reference.name.as_bytes().strip_prefix(b"refs/replace/"))
         .collect();
-    let mut entries = Vec::new();
+    let mut names = Vec::new();
     for reference in &refs {
         let name = reference.name.as_bytes();
         if name.ends_with(b"^{}")
@@ -270,6 +213,126 @@ fn list(
             rank = 8;
             show = !hidden("replace");
         }
+        names.push(NamedRef {
+            rank,
+            key: reference.name.clone(),
+            name: OsString::from_vec(short.to_vec()),
+            oid: std::str::from_utf8(oid)
+                .expect("validated Git object id")
+                .into(),
+            visible: show,
+        });
+    }
+    for id in replaced {
+        if matches!(id.len(), 40 | 64)
+            && id.iter().all(u8::is_ascii_hexdigit)
+            && !names
+                .iter()
+                .any(|item| item.rank == 8 && item.oid.as_bytes() == id)
+        {
+            names.push(NamedRef {
+                rank: 8,
+                key: OsString::new(),
+                name: "replaced".into(),
+                oid: std::str::from_utf8(id)
+                    .expect("validated replacement object id")
+                    .into(),
+                visible: !config
+                    .values(b"reference-format")
+                    .iter()
+                    .any(|word| word == b"hide:replace"),
+            });
+        }
+    }
+    names.sort_by(|a, b| {
+        a.rank
+            .cmp(&b.rank)
+            .then_with(|| ref_order(a.name.as_bytes(), b.name.as_bytes()))
+    });
+    Ok(names)
+}
+
+pub(in crate::terminal) fn history_decorations(
+    context: &Context,
+    config: &Config,
+) -> io::Result<HashMap<Arc<str>, String>> {
+    let mut decorations = HashMap::<_, String>::new();
+    let mut replaced = std::collections::HashSet::new();
+    for item in named_refs(context, config)? {
+        if !item.visible || (item.rank == 8 && !replaced.insert(item.oid.clone())) {
+            continue;
+        }
+        let (left, right) = match item.rank {
+            2 | 3 => ('{', '}'),
+            5 | 6 => ('<', '>'),
+            8 => ('~', '~'),
+            _ => ('[', ']'),
+        };
+        let text = decorations.entry(item.oid).or_default();
+        text.push(left);
+        text.push_str(&item.name.to_string_lossy());
+        text.push(right);
+        text.push(' ');
+    }
+    Ok(decorations)
+}
+
+fn list(
+    context: &Context,
+    config: &Config,
+    args: &[OsString],
+    format: &str,
+) -> io::Result<(String, Vec<Entry>)> {
+    let filter = args
+        .iter()
+        .rev()
+        .find(|arg| {
+            matches!(
+                arg.as_bytes().split(|&byte| byte == b'=').next().unwrap(),
+                b"--tags" | b"--branches" | b"--remotes" | b"--all"
+            )
+        })
+        .and_then(|arg| arg.as_bytes().split(|&byte| byte == b'=').next());
+    let title = match filter {
+        Some(b"--tags") => "All tags",
+        Some(b"--branches") => "All branches",
+        Some(b"--remotes") => "All remotes",
+        _ => "All references",
+    };
+    let names = named_refs(context, config)?;
+    if names.is_empty() {
+        return Ok((title.into(), Vec::new()));
+    }
+    let metadata = git(
+        context,
+        &[
+            "log".into(),
+            "--all".into(),
+            "--no-color".into(),
+            "--no-show-signature".into(),
+            "--no-notes".into(),
+            "--decorate-refs=".into(),
+            "--simplify-by-decoration".into(),
+            format!("--format={format}").into(),
+        ],
+    )?;
+    let metadata: HashMap<_, _> = metadata
+        .split(|&byte| byte == b'\n')
+        .filter_map(entry)
+        .map(|item| (item.oid.clone(), item))
+        .collect();
+    let mut entries = Vec::new();
+    for NamedRef {
+        rank,
+        key,
+        name: short,
+        oid,
+        visible: show,
+    } in names
+    {
+        if key.is_empty() {
+            continue;
+        }
         if !match filter {
             Some(b"--tags") => matches!(rank, 5 | 6),
             Some(b"--branches") => rank <= 1,
@@ -279,31 +342,18 @@ fn list(
         } {
             continue;
         }
-        let Some(oid) = std::str::from_utf8(oid).ok() else {
-            continue;
-        };
-        let commit = metadata.get(oid);
-        entries.push((
-            rank,
-            Entry {
-                key: reference.name.clone(),
-                short: OsString::from_vec(short.to_vec()),
-                name: String::from_utf8_lossy(short).into_owned(),
-                oid: oid.into(),
-                date: commit.map_or_else(String::new, |r| r.date.clone()),
-                author: commit.map_or_else(String::new, |r| r.author.clone()),
-                subject: commit.map_or_else(String::new, |r| r.subject.clone()),
-            },
-        ));
+        let commit = metadata.get(oid.as_ref());
+        entries.push(Entry {
+            key,
+            name: short.to_string_lossy().into_owned(),
+            short,
+            oid,
+            date: commit.map_or_else(String::new, |r| r.date.clone()),
+            author: commit.map_or_else(String::new, |r| r.author.clone()),
+            subject: commit.map_or_else(String::new, |r| r.subject.clone()),
+        });
     }
-    entries.sort_by(|(rank, a), (other, b)| {
-        rank.cmp(other)
-            .then_with(|| ref_order(a.short.as_bytes(), b.short.as_bytes()))
-    });
-    Ok((
-        title.into(),
-        entries.into_iter().map(|(_, entry)| entry).collect(),
-    ))
+    Ok((title.into(), entries))
 }
 
 pub(super) struct References {
@@ -345,15 +395,15 @@ impl References {
             } else {
                 format!("{format}%x00%gd")
             };
-            if kind == Kind::Reflog {
-                command.push("--decorate=full".into());
-            }
             command.extend([
                 "--no-color".into(),
                 "--no-show-signature".into(),
                 "--no-notes".into(),
                 format!("--format={format}").into(),
             ]);
+            if kind == Kind::Reflog {
+                command.push("--decorate=full".into());
+            }
             // Only pass list-safe options. Git log also accepts options that write files.
             for arg in &args {
                 let bytes = arg.as_bytes();
@@ -391,6 +441,11 @@ impl References {
                         .split(|&byte| byte == b',')
                         .any(|word| matches!(word, b"refs" | b"refs=yes"))
                 });
+            let decorations = if decorated && kind == Kind::Reflog {
+                history_decorations(context, config)?
+            } else {
+                HashMap::new()
+            };
             let output = git(context, &command)?;
             (
                 String::new(),
@@ -403,11 +458,7 @@ impl References {
                             let refs = parts.next()?;
                             let mut item = entry(parts.next()?)?;
                             item.short = reflog_branch(refs);
-                            item.subject = if decorated {
-                                decorations(refs)
-                            } else {
-                                String::new()
-                            };
+                            item.subject = decorations.get(&item.oid).cloned().unwrap_or_default();
                             item.subject.push_str(&String::from_utf8_lossy(subject));
                             Some(item)
                         } else {
@@ -504,14 +555,22 @@ impl References {
 }
 
 impl PaneState {
-    pub(super) fn configure_reference_history(&mut self, config: &Config) {
+    pub(super) fn configure_reference_history(
+        &mut self,
+        context: &Context,
+        config: &Config,
+    ) -> io::Result<()> {
         let Some(revision) = &self.reference_history_revision else {
-            return;
+            return Ok(());
         };
         let options = HistoryOptions::from_config(config);
-        let (parser, args) = History::command(options, &[revision.clone(), "--".into()], false);
+        let (mut parser, args) = History::command(options, &[revision.clone(), "--".into()], false);
+        if options.refs {
+            parser.decorations = history_decorations(context, config)?;
+        }
         self.history = Some(parser);
         self.source = Source::Git { args, stdin: false };
+        Ok(())
     }
 
     pub(super) fn reference_name(&self) -> Option<&str> {
@@ -700,7 +759,7 @@ impl Browser {
         let mut history =
             PaneState::new("main", Format::History, git_source(&[], Vec::new(), false));
         history.reference_history_revision = Some(revision);
-        history.configure_reference_history(&self.config);
+        history.configure_reference_history(&self.context, &self.config)?;
         if let Source::Git { args, .. } = &history.source {
             history.command = Some(self.start(self.context.read_only_command(args))?);
         }

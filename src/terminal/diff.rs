@@ -61,7 +61,7 @@ struct File {
     new: Option<OsString>,
     lines: Vec<(usize, bool, usize)>,
     hunk: Option<[(usize, usize); 2]>,
-    chunks: Vec<(usize, usize)>,
+    hunks: Vec<(usize, usize)>,
     combined: Option<(usize, usize)>,
 }
 
@@ -91,14 +91,14 @@ impl Patch {
                 new: path,
                 lines: Vec::new(),
                 hunk: None,
-                chunks: Vec::new(),
+                hunks: Vec::new(),
                 combined: None,
             });
         } else if let Some(file) = patch.files.last_mut() {
             if let Some(range) = line.strip_prefix(b"@@ ") {
                 file.hunk = hunk(range);
                 if let Some([_, (start, _)]) = file.hunk {
-                    file.chunks.push((row, start));
+                    file.hunks.push((row, start));
                 }
             } else if let Some(range) = line.strip_prefix(b"@@@ ") {
                 file.combined = range
@@ -107,7 +107,7 @@ impl Patch {
                     .find_map(|value| hunk_range(value, b'+'))
                     .filter(|&(_, remaining)| remaining != 0);
                 if let Some((start, _)) = file.combined {
-                    file.chunks.push((row, start));
+                    file.hunks.push((row, start));
                 }
             } else if let Some((number, remaining)) = &mut file.combined {
                 if !line.starts_with(b"-")
@@ -179,11 +179,11 @@ impl Patch {
                 .checked_sub(1)?,
         )?;
         let line = file
-            .chunks
+            .hunks
             .partition_point(|(start, _)| *start <= row)
             .checked_sub(1)
             .and_then(|index| {
-                let (start, number) = file.chunks[index];
+                let (start, number) = file.hunks[index];
                 let end = file
                     .lines
                     .partition_point(|(previous, _, _)| *previous < row);
@@ -208,26 +208,65 @@ impl Patch {
         file.new.as_deref().or(file.old.as_deref())
     }
 
-    pub(super) fn find_line(
+    pub(super) fn reload_anchor(
         &self,
-        revision: &str,
-        path: &std::ffi::OsStr,
-        line: usize,
-    ) -> Option<usize> {
-        let (revision, old) = revision
-            .strip_suffix('^')
-            .map_or((revision, false), |oid| (oid, true));
-        let commit = self
-            .commits
+        row: usize,
+        deleted: impl Fn(usize) -> bool,
+    ) -> Option<(OsString, usize)> {
+        let commit = self.at(row)?;
+        let file = commit.files.iter().rev().find(|file| file.start <= row)?;
+        let &(header, line) = file
+            .hunks
             .iter()
-            .find(|commit| commit.oid.as_deref() == Some(revision))?;
-        let file = commit.files.iter().find(|file| {
-            let candidate = if old { &file.old } else { &file.new };
-            candidate.as_deref() == Some(path)
-        })?;
-        file.lines.iter().find_map(|&(row, side, number)| {
-            (side == old && number == line.saturating_add(1)).then_some(row)
-        })
+            .rev()
+            .find(|&&(header, _)| header <= row)?;
+        let distance = (header + 1..row).filter(|&row| !deleted(row)).count();
+        Some((file.new.clone()?, line.saturating_add(distance)))
+    }
+
+    pub(super) fn restore_row(
+        &self,
+        path: &std::ffi::OsStr,
+        target: usize,
+        total: usize,
+        deleted: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let (commit_index, commit, index, file) =
+            self.commits
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(commit_index, commit)| {
+                    commit
+                        .files
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(_, file)| file.new.as_deref() == Some(path))
+                        .map(|(index, file)| (commit_index, commit, index, file))
+                })?;
+        let end = commit
+            .files
+            .get(index + 1)
+            .map(|next| next.start)
+            .or_else(|| self.commits.get(commit_index + 1).map(|next| next.start))
+            .unwrap_or(total);
+        for (i, &(header, mut line)) in file.hunks.iter().enumerate() {
+            let end = file.hunks.get(i + 1).map_or(end, |next| next.0);
+            for row in header + 1..end {
+                if line == target {
+                    return Some(row);
+                }
+                if !deleted(row) {
+                    line = line.saturating_add(1);
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn is_deleted(text: &str) -> bool {
+        text.starts_with('-')
     }
 
     pub(super) fn commit_at(&self, row: usize) -> Option<&str> {
@@ -292,7 +331,7 @@ fn stat_entry(line: &[u8]) -> bool {
                     .all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'+' | b'-'))))
 }
 
-fn hunk(range: &[u8]) -> Option<[(usize, usize); 2]> {
+pub(super) fn hunk(range: &[u8]) -> Option<[(usize, usize); 2]> {
     let mut fields = range.split(|&byte| byte == b' ');
     let old = hunk_range(fields.next()?, b'-')?;
     let new = hunk_range(fields.next()?, b'+')?;
@@ -381,7 +420,14 @@ mod tests {
         assert!(oid.ends_with('^'));
         assert_eq!((path.as_bytes(), line), (&b"x\xff"[..], 1));
         assert_eq!(patch.origin(10).unwrap().2, 6);
-        assert_eq!(patch.find_line(&oid, path, line), Some(7));
+        let lines: Vec<_> = input.split(|&b| b == b'\n').collect();
+        let deleted = |row: usize| lines[row].starts_with(b"-");
+        let (path, line) = patch.reload_anchor(8, deleted).unwrap();
+        assert_eq!(line, 5);
+        assert_eq!(
+            patch.restore_row(&path, line, lines.len(), deleted),
+            Some(7)
+        );
         assert!(patch.origin(11).is_none());
     }
 

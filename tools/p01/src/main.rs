@@ -379,7 +379,7 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             "WIP: Upgrade to",
             Some((Action::Key(b't'), "", "Directory path /common/src/")),
         ),
-        "r05" | "r05-bytes" => (&["status"], None, "? untracked.txt", None),
+        "r05" | "r05-bytes" | "w01" => (&["status"], None, "? untracked.txt", None),
         "r05-filter" => (
             &["status", "--", "unstaged.txt"],
             None,
@@ -507,6 +507,14 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     }
     if profile {
         cmd.env("TIG_P03_RESOURCES", evidence.canonicalize()?);
+    }
+    if scenario == "w01" {
+        cmd.env("HOME", repo.parent().unwrap().join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("TIGRC_SYSTEM", "")
+            .env("TIGRC_USER", "")
+            .env_remove("TIG_SCRIPT");
     }
     if scenario.starts_with("r04-") {
         cmd.env(
@@ -699,6 +707,8 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         )?;
         session.master.write_all(b"\r")?;
         steps &= session.anchor(Instant::now(), linked)?.is_some();
+    } else if scenario == "w01" {
+        steps &= status::write_steps(&mut session, repo, evidence)?;
     } else if scenario.starts_with("r05") {
         steps &= status::steps(&mut session, scenario, evidence)?;
     } else if terminal_case {
@@ -1139,6 +1149,35 @@ fn main() -> io::Result<()> {
         if option == "--c03" {
             return c03::run(Path::new(binary), Path::new(evidence));
         }
+        if option == "--w01" {
+            let binary = Path::new(binary).canonicalize()?;
+            let root = Path::new(evidence);
+            fs::create_dir(root)?;
+            let root = root.canonicalize()?;
+            let repo = root.join("repo");
+            let home = root.join("home");
+            fs::create_dir(&home)?;
+            let vars = Command::new("/usr/bin/git")
+                .args(["rev-parse", "--local-env-vars"])
+                .output()?;
+            if !vars.status.success() {
+                return Err(io::Error::other(
+                    "Git could not list repository environment variables",
+                ));
+            }
+            for var in String::from_utf8_lossy(&vars.stdout).lines() {
+                std::env::remove_var(var);
+            }
+            std::env::remove_var("GIT_TEMPLATE_DIR");
+            std::env::set_var("HOME", home);
+            std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+            fs::create_dir(root.join("pty"))?;
+            status::write_fixture(&repo)?;
+            if !measure(&binary, &repo, &root.join("pty"), "w01")? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
     }
     if let [option, baseline, candidate, evidence] = args.as_slice() {
         if option == "--k01" {
@@ -1156,6 +1195,11 @@ fn main() -> io::Result<()> {
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;
+    if scenario == "w01" {
+        return Err(io::Error::other(
+            "Use --w01 to create an isolated write fixture",
+        ));
+    }
     let repo = PathBuf::from(repo).canonicalize()?;
     let evidence = Path::new(evidence);
     fs::create_dir(evidence)?;

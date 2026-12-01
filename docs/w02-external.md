@@ -30,3 +30,13 @@ tools/p01/target/release/tig-pty-baseline --w02 \
 C 通过 12 项、85 条断言。Rust 通过其中 6 项、58 条断言，27 条断言失败。失败包括 24 条 diff、stage 或状态屏幕断言，以及三条聚合 `editor.log` 断言。三份日志在 `:scroll-line-down` 后分别记录 `+51` 和 C 的 `+52`，以及原脚本 `:view-diff` 冲突分支进入提交 diff 后记录 `+1`，而 C 进入合并冲突的 stage 视图并记录 `+2`、`+5`。差异涉及滚动选择、冲突视图入口和屏幕布局，当前发布门仍需修复并以原断言复验。工作树、子模块和 diffstat 的 cwd 断言均通过。
 
 本机原始证据在 `/tmp/tig-w02-replay.Y9zgVROD`。其中 `c`、`rust-w02` 为冻结测试树，`pty-w02` 保存逐场命令、终端字节、参数和历史文件，`test-final.log`、`build-final.log`、`driver-test.log`、`k01-w02` 及 `r04-w02` 保存构建和回归结果。
+
+## 合入生产候选
+
+在 W02 `015939ef39e79de976f30a7e2adc718bf43b7445` 上合入生产提交 `bb2d8b2b77e0750ad88423f9ffac02802c8eadc1`。W01 的独占索引锁、原始补丁和过期校验沿用生产实现。reflog 保留生产侧的引用装饰，通过独立的原字节字段解析 checkout 分支。R02 的刷新锚点与 W02 的编辑定位共用 hunk 元数据，R03 文件选择保持原接口。
+
+Rust 1.97.0 锁定离线 arm64 release 构建通过，共 24 项应用和 3 项驱动单测通过。与同机生产基线构建相比，锁图及两条既有编译警告一致。集成二进制 SHA-256 为 `0544e1cc809dd53fbe5d25fa22d5d7bc7d7334db185c35c7d93e903fd4698524`。
+
+在新建夹具运行 `tig-pty-baseline --w01 BIN NEW-DIR` 和 `tig-pty-baseline --w02 BIN NEW-DIR`。W01 验证已有索引锁、选择过期和原始补丁过期均被拒绝。W02 驱动另外运行一个交叉会话，在 status 中打开编辑器并核对原路径 argv，恢复后暂存同一文件，再通过 refs 发起切换并验证 Git 拒绝覆盖已暂存变化。最终检查 HEAD、索引、工作树字节和 termios。原有六个 W02 和九个 R04 PTY 同轮复验。
+
+三份原始 diff 编辑器脚本重放后，`editor.log` 断言仍在相同位置出现差异。首处由原脚本的滚动请求改变 C 的选中行，另一处因 C 的冲突入口进入 stage，集成候选进入提交 diff。保留两处共享导航差异供 K02 修复。原始证据在 `/tmp/tig-w02-merge.HmfRlODA`，其中 `w01`、`w02-integrated`、`r04` 保存 PTY 与索引证据，`frozen` 保存三份冻结脚本的完整输出。
