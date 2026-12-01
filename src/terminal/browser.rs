@@ -3,6 +3,7 @@ mod editor;
 mod help;
 mod local_changes;
 mod paths;
+mod prompt_history;
 mod references;
 mod requests;
 mod stage_write;
@@ -783,7 +784,9 @@ pub(super) struct Browser {
     prompt: Option<requests::Prompt>,
     command_title: Option<String>,
     pub(super) requested_script: Option<OsString>,
-    search: Option<regex::Regex>,
+    search: Vec<u8>,
+    search_regex: Option<regex::Regex>,
+    prompt_history: prompt_history::History,
     pub(super) external: Option<External>,
     history_args: Vec<OsString>,
     status_parent: Option<StatusParent>,
@@ -874,6 +877,7 @@ impl Browser {
         pane.center_selection = format == Format::Log && launch.initial_line.is_some();
         pane.center_diff_selection = format == Format::Diff && launch.initial_line.is_some();
         let (sender, events) = sync_channel(8);
+        let prompt_history = prompt_history::History::load(&config, &context.cwd);
         let mut app = Self {
             panes: [None, None],
             focus,
@@ -893,7 +897,9 @@ impl Browser {
             prompt: None,
             command_title: None,
             requested_script: None,
-            search: None,
+            search: prompt_history.last_entry().to_vec(),
+            search_regex: None,
+            prompt_history,
             external: None,
             history_args,
             status_parent: None,
