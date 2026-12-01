@@ -2,7 +2,7 @@
 
 从仓库根目录按 [安装说明](../INSTALL.adoc) 用 Rust 和 Cargo 1.97.0、`Cargo.lock` 安装 `tig` 和 `tig-pick`。仓库内的 `test-graph` 是配对验收工具，单独构建。
 
-GitHub Actions 的 `macos-26` 是标准 arm64 runner。工作流再次检查 `uname -m`，运行锁定的 release 单测，检查安装的 Mach-O 架构和版本，再用安装产物与专用 Rust 图工具执行 K02 配对。配对失败会使候选任务失败，日志和逐脚本结果作为产物保留。 [GitHub 托管 runner 列表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+GitHub Actions 使用 `macos-26` 的 arm64 runner，并完整 checkout 触发运行的 `GITHUB_SHA`。两个 Cargo 锁文件先下载对应 arm64 的依赖，随后离线运行单测和双产品安装，并对安装的 Tig 运行小仓库历史和 status 的 PTY 烟测。正式步骤由 [K02 发布门](k02-release.md) 从同一 SHA 独立归档和锁定离线构建。门禁须成功退出，`production-sha` 和 `release-passed` 均须逐字节指向 `GITHUB_SHA`。 [GitHub 托管 runner 列表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
 ## 冻结 C 对照
 
@@ -18,23 +18,29 @@ git archive --format=tar d0e095978f15f90f273cb3dc7c496d65d290afe6 > upstream-tig
 [K02 调度器和历史证据](k02-replay.md) 记录 158 个原测试脚本、原断言、跳过语义及结果文件。调度器为 C 和候选各解包一份固定归档，串行运行原 `make -k test`，使用独立 HOME 和 Git 夹具。发布树从 Cargo 构建和安装。C 的 `make install` 和 `make test` 由固定归档提供。Rust 配对需要显式传入安装的 `tig` 和 Rust `test-graph`。
 
 ```sh
-tig_probe="$(mktemp -d /tmp/tig-release.XXXXXX)"
+tig_probe="$(mktemp -d /tmp/tig-ci.XXXXXX)"
 tig_cargo="$(rustup which --toolchain 1.97.0 cargo)"
 export RUSTC="$(rustup which --toolchain 1.97.0 rustc)"
 export CARGO_TARGET_DIR="$tig_probe/target"
-"$tig_cargo" test --locked --release
-"$tig_cargo" install --locked --path . --bin tig --bin tig-pick --root "$tig_probe/install"
+candidate="$(git rev-parse HEAD)"
+"$tig_cargo" fetch --locked --target aarch64-apple-darwin
+"$tig_cargo" fetch --locked --target aarch64-apple-darwin --manifest-path tools/p01/Cargo.toml
+"$tig_cargo" test --locked --offline --release
+"$tig_cargo" install --locked --offline --path . --bin tig --bin tig-pick --root "$tig_probe/install"
 test ! -e "$tig_probe/install/bin/test-graph"
-file "$tig_probe/install/bin/tig"
 lipo -archs "$tig_probe/install/bin/tig"
-otool -L "$tig_probe/install/bin/tig"
+lipo -archs "$tig_probe/install/bin/tig-pick"
 "$tig_probe/install/bin/tig" --version
-"$tig_cargo" build --locked --release --bin test-graph
-"$RUSTC" --edition 2021 tools/compat/k02.rs -o "$tig_probe/k02"
-"$tig_probe/k02" "$tig_probe/paired" "$tig_probe/install/bin/tig" "$CARGO_TARGET_DIR/release/test-graph"
+"$RUSTC" --edition 2021 tools/compat/k02-release.rs -o "$tig_probe/k02-release"
+"$tig_probe/k02-release" "$candidate" "$tig_probe/release" &&
+  printf '%s\n' "$candidate" | cmp - "$tig_probe/release/production-sha" &&
+  printf '%s\n' "$candidate" | cmp - "$tig_probe/release/release-passed"
 ```
 
-配对前确保本地有上游对象。CI 为固定 C 对照准备 Homebrew 的 ncurses、readline 和 pcre2，Rust 安装和运行无需这些 C 对照依赖。
+配对前确认候选包含 `27c78f45d74a8dda5e4b3cdac03e02d06898fc5f` 和固定上游 `d0e09597` 的完整 ancestry。冻结 C 使用 runner 上现有的系统工具和 Homebrew ncurses、readline、pcre2，缺少前提会让任务失败。原配对的 `strict-exit`、`strict.log`、`pair/results.tsv` 和两侧 make 原日志与发布分类 `release.tsv` 分别保留。CI 在失败时也上传已生成证据，包括候选身份、哈希清单、冻结与候选源归档和定向补测输出。完整 target、依赖缓存、夹具仓库和宿主环境均不属于上传范围。定向 `--smoke` 只用于本地诊断。
+
+
+本机在 `8545e5dedb88060d819dc8666904d02ea4e6378a` 校验了工作流 YAML、各 Bash 步骤语法、历史预检与身份检查。用同版门禁对相邻已验收提交 `dc66b0c8218ea77c0b9c4860a4105ae87aa28166` 执行 `k02-release --smoke <完整 SHA> <新目录>`，四个定向分类和输入哈希核验通过，未产生发布通过标记。工作流提取出的 small/status 步骤用这次构建的 Tig 通过真实 PTY 烟测。另用模拟退出值验证门禁非零退出或旧 SHA 标记都会阻断 CI。证据见 `/tmp/tig-ci.aGUX9X` 的 `gate.log`、`release/release.tsv`、`gate-tests.log`、`ci-smoke.log`、`ci-verdict-check.log` 和 `smoke-hashes.log`。完整第五轮、最终候选和真实 GitHub 运行仍待发布集成。
 
 ## 本机入口验收
 
