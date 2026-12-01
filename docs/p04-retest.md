@@ -46,3 +46,17 @@
 按 P02 重建脚本得到新产物，再按 P03 原命令以固定 C、旧 Rust 和该新产物串行执行。正式轮复用了原 `summary.rs`、`gate.awk` 及同机 Mach timebase 125/3。证据包内有采集命令、原始 PTY 和 Trace2、源码树及产物 SHA-256、双预算复算脚本和独立诊断的驱动补丁。
 
 [功能结果](evidence/p04-arm64/functional.tsv) · [完整分位数](evidence/p04-arm64/summary.tsv) · [冻结与配对预算](evidence/p04-arm64/gate-budgets.tsv) · [唯一键](evidence/p04-arm64/sample-keys.tsv) · [原始证据](evidence/p04-arm64/run.tar.gz) · [SHA-256](evidence/p04-arm64/SHA256SUMS)
+
+## 普通主历史首屏诊断
+
+基线为 `deea82e6718dc64517f72d4a03f5db50f6c033ba`。同机两轮正式数据各有 1,116 样本，首轮 `split` p95 为 146,011 µs，预算 145,582 µs。第二轮 `split` 降到 133,398 µs 并通过，`resize` 为 147,045 µs，预算 145,467 µs。先前通过的 `7ac87551` 两项 p95 为 146,068 和 139,104 µs。三轮 C 配对预算各随原轮结果计算。原始记录分别在 `/tmp/tig-final-accept.K96f7m/performance/{full,repeat/full}` 和 `/tmp/tig-release-perf.OzMAxK/full`。
+
+两项动作从同一个 256 提交夹具的主历史启动。基线两轮的 Git Trace2 从配置查询退出到历史 Git 启动的中位间隔为 81.9–83.2 ms。临时阶段计时在同一 PTY 下各测五次，显示 Git 历史查询前同步读取引用、HEAD 和上游，每次命令耗时约 20.5–28.4 ms。首个绘制调用耗时 0.16–0.35 ms。首轮失败的 `split` 样本中，配置退出到历史启动的间隔升至 108.5 ms。第二轮失败的 `resize` 样本该间隔为 84.7 ms，该样本的额外耗时主要在此区间之外。
+
+已有引用快照不含 `refs/remotes/` 时，无需查询上游来为远端引用排序。发布构建省去这一轮同步 Git，并在显式 `TIG_TRACE` 下保留原实际诊断调用。原 PTY 驱动以 `p01-history-0256` 判定可见的首屏，沿用原分栏与缩放动作、5 秒超时和资源探针。诊断使用 Rust 1.97.0 的 `cargo build --locked --offline --release --bin tig --bin tig-pick`。复跑命令为 `python3 /tmp/tig-firstframe.y4fOSP/short.py <新目录名> 7 baseline candidate`，脚本从正式运行的环境记录复用相同配置、夹具和驱动，交替安排产物顺序。诊断候选 Tig 的 SHA-256 为 `da6de5b633e46977c205bf93d29afc6258f359c0a9cdf3c0fd122022c190f234`。
+
+- 首组每项每版本 9 次，`split` 中位数从 127.62 ms 降至 106.15 ms，`resize` 从 124.78 ms 降至 97.70 ms。候选首次 `split` 的 1,254.89 ms 照录。
+- 暖复跑每项每版本 7 次，`split` 中位数从 125.15 ms 降至 95.69 ms，最大值从 126.72 ms 降至 102.97 ms。`resize` 中位数从 119.60 ms 降至 99.03 ms，最大值从 125.56 ms 降至 105.26 ms。两项配置退出到历史 Git 启动的中位间隔均缩短约 20 ms，动作和 termios 断言全部通过。
+- `/tmp/tig-firstframe.y4fOSP/check.py` 验证了配置的远端上游仍优先显示、无远端时实际 Git trace 与基线逐字节一致、十万提交历史和分栏、合成行刷新以及终端恢复和 Git 回收。原 picker 17 项配对及 4 项候选专项全部通过。冻结普通 `+42` 脚本在父子版本各三次通过并显示同一提交。冻结 `filter-args-test` 的屏幕和两份 trace 与基线逐字节一致，保留原两条 C trace 断言的差异。两份 Rust 二进制各通过 37 项单测。
+
+原始 PTY 文件、临时阶段日志、短测脚本及功能复跑记录均在 `/tmp/tig-firstframe.y4fOSP`。有远端引用或显式追踪的运行仍承担这次查询。正式 31 轮性能及全量 K02 由发布验收在重新锁定的产物上执行。

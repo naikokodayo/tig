@@ -21,6 +21,10 @@ pub(crate) fn configure(cwd: &Path) {
     }
 }
 
+pub(crate) fn enabled() -> bool {
+    TRACE.get().is_some()
+}
+
 fn argv(command: &Command) -> Option<Vec<u8>> {
     let mut args = command.get_args();
     let program = match command.get_program().as_bytes() {
@@ -65,7 +69,7 @@ fn append(bytes: &[u8]) {
 }
 
 fn record(command: &Command) -> bool {
-    if TRACE.get().is_some()
+    if enabled()
         && let Some(row) = argv(command)
     {
         append(&row);
@@ -102,7 +106,7 @@ impl TraceCommand for Command {
 }
 
 pub(super) fn stderr_tracing(command: &Command) -> bool {
-    TRACE.get().is_some() && argv(command).is_some()
+    enabled() && argv(command).is_some()
 }
 
 pub(super) fn stderr(bytes: &[u8]) {

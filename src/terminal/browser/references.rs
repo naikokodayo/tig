@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // View semantics adapted from Tig's refs.c, reflog.c and stash.c (Jonas Fonseca).
 use super::*;
-use crate::git::trace::TraceCommand as _;
+use crate::git::trace::{self, TraceCommand as _};
 use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt};
 use unicode_width::UnicodeWidthStr;
 
@@ -139,7 +139,16 @@ fn named_refs(context: &Context, config: &Config) -> io::Result<Vec<NamedRef>> {
     };
     let head = symbolic(&["symbolic-ref", "-q", "HEAD"])?;
     let head = head.strip_suffix(b"\n").unwrap_or(&head);
-    let upstream = symbolic(&["rev-parse", "--symbolic-full-name", "@{upstream}"])?;
+    // Upstream only ranks remote refs. Keep the diagnostic query when tracing.
+    let upstream = if trace::enabled()
+        || refs
+            .iter()
+            .any(|reference| reference.name.as_bytes().starts_with(b"refs/remotes/"))
+    {
+        symbolic(&["rev-parse", "--symbolic-full-name", "@{upstream}"])?
+    } else {
+        Vec::new()
+    };
     let upstream = upstream.strip_suffix(b"\n").unwrap_or(&upstream);
     Ok(classify_refs(&refs, head, upstream, config))
 }
