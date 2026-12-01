@@ -64,7 +64,7 @@ otool -L "$tig_probe/install/bin/tig"
 )
 ```
 
-卸载时指定安装时用的根目录和二进制。本机在第二个隔离根目录验证了安装清单只有 `tig`，卸载后文件消失且安装清单为空。
+卸载时指定安装时用的根目录和二进制。当前候选的隔离安装清单有 `tig` 和 `tig-pick`，卸载后两个文件消失且安装清单为空。
 
 ```sh
 "$tig_cargo" uninstall --root "$tig_probe/install" --bin tig --bin tig-pick tig
@@ -108,3 +108,26 @@ Apple Silicon 上用 Rust/Cargo 1.97.0 运行 `cargo build --locked --offline --
 `cargo package --locked --offline --no-verify` 生成 127 文件的 crate。解包目录含锁文件、许可证、内置 Rust 表和 `tigrc`，独立运行同一锁定离线 release 构建得到 arm64 产物。父提交的编译依赖清单含五份 C/头文件，候选及解包 crate 的清单均改为 Rust 内置表和 `tigrc`。已有锁定依赖 `onig_sys` 与 `zstd-sys` 在冷构建中仍编译依赖自带的原生库，Apple 工具链依然是构建前提。
 
 原脚本目标和复核日志位于 `/tmp/tig-macos-builtins.SldV2j`，包括 `replay.sh`、`results.tsv`、`audit.log`、`exports.log`、三侧 `*-tig.d` 和 `package-build.log`。
+
+
+## 本地发布演练
+
+候选为 `fd23110af615f4e3fa8a84a2932f45198755d58e`。在 Apple M1 Pro、macOS 26.6（25G5057c）和 Apple Git 2.50.1 上，用 Cargo/rustc 1.97.0 和独立 target 复跑锁定离线安装与卸载。安装目录只有 `tig`、`tig-pick`。两个 Mach-O 均为 arm64，动态链接均为系统的 libncurses、IOSurface、CoreFoundation、libobjc、Foundation、libiconv 和 libSystem。SDK 26.5 的 minos 11.0 是链接标记，实机范围仍为上述环境。隔离仓库中，Tig status 经真实 PTY 正常退出，安装的 `tig-pick` 按 Enter 后 stdout 逐字节等于 40 位选中提交 ID 加 LF，stderr 为空。
+
+`cargo package --locked --offline --no-verify` 从切换后的克隆生成 137 文件的 crate。对比解包与工作树中的两个许可证、锁文件、`tigrc`、手册源和 Rust 内置表，字节一致。当前树和解包的 crate 均无 `.c`、`.h` 文件，两个产物的 rustc 依赖清单也无 Tig 自有 C 依赖。Apple Command Line Tools 提供 SDK、链接和第三方原生库的工具链。Cargo 锁图的 `onig_sys` 经 syntect 和 nsh-base 引入，`zstd-sys` 经 zstd 和 nsh-updater 引入。两者的原生代码来自第三方 crate。
+
+演练只对临时本地 bare 仓库操作。旧 `main` 取本机已有的真实 fork 提交 `4508bc0f8ea07ba7c6a38277774589f17bb90c87`。该旧对照仓库是浅克隆，种子 fetch 用 `--update-shallow` 保留其浅边界。发送仓库同时持有旧对象和候选及其历史。以下命令从该发送仓库执行，`bare` 是临时本地绝对路径，`old`、`candidate` 分别为上文完整 SHA。
+
+```sh
+rollback=refs/heads/rollback/pre-macos
+git push --atomic --force-with-lease="refs/heads/main:$candidate" \
+  --force-with-lease="${rollback}:" "$bare" "${old}:$rollback" "${candidate}:refs/heads/main"
+git push --atomic --force-with-lease="refs/heads/main:$old" \
+  --force-with-lease="${rollback}:" "$bare" "${old}:$rollback" "${candidate}:refs/heads/main"
+git push --atomic --force-with-lease="refs/heads/main:$candidate" \
+  --force-with-lease="${rollback}:$old" "$bare" "${old}:$rollback" "${old}:refs/heads/main"
+```
+
+第一条因 main lease 错误而拒绝整个操作，前后的 ref 清单字节一致，回滚 ref 仍未创建。第二条使 `main` 指向候选，同时创建指向旧 SHA 的回滚 ref。切换后独立克隆的 HEAD 等于候选。第三条使 `main` 回到旧 SHA，并保留回滚 ref，回滚后独立克隆的 HEAD 等于旧 SHA。切换克隆中确认 `d0e09597` 是祖先，固定归档与前次归档字节一致，含全部 158 个原脚本。回滚后仍可从该切换克隆重取同一归档。用归档和 K02 的 `TEST_SHELL` 复跑原 `test/script/default-test`，冻结 C 通过 5 条原断言。
+
+本机证据位于 `/tmp/tig-release-rehearsal.FobqxL`，包括 `refs-*.txt`、`wrong-lease.log`、`switch.log`、`rollback.log`、`archive-scripts.txt`、`c-hook.log`、`binaries.txt`、`installed.txt`、`uninstall.log`、`package-list.txt` 和 `pick.stdout`。真实远端没有被调用。严格 K02、正式性能和远端 CI 继续按独立门验收。

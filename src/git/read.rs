@@ -23,6 +23,19 @@ pub struct OutputStatus {
     pub stderr: Vec<u8>,
 }
 
+impl OutputStatus {
+    pub(crate) fn unknown_revision(&self) -> bool {
+        self.status.code() == Some(128)
+            && self.stderr.split(|&byte| byte == b'\n').any(|line| {
+                line.starts_with(b"fatal: bad revision ")
+                    || line.starts_with(b"fatal: invalid object name ")
+                    || (line.starts_with(b"fatal: ambiguous argument ")
+                        && (line.ends_with(b"unknown revision or path not in the working tree.")
+                            || line.ends_with(b"both revision and filename")))
+            })
+    }
+}
+
 impl fmt::Display for OutputStatus {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "git {}", self.status)?;

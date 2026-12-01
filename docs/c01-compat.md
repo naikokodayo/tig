@@ -77,3 +77,24 @@ Rust 固定为集成本地提交 `58f6d35414a3755f0d19df9548fe645ddeeea113`。C 
 - 隔离 status 夹具验证目录过滤、隐式及显式 LF 路径、相对 trace、空值与不存在的父目录、Git stderr。过滤屏幕排除目录外改动，实际 argv 保留 LF，只有隐式路径执行分类，仓库文件（含索引和引用）的内容 SHA-256、inode 和 mtime 前后相同，无 `update-index`。
 - 固定 100,000 提交夹具启用 trace，`tig-pty-baseline ... large-history` 通过首屏、流式完整加载、跳到第一笔、退出 0、termios/光标恢复及进程组回收。单次 smoke 未计入正式性能门。原 `--w01` PTY 验收也在独立写夹具开启 trace 通过，保留锁冲突和过期资料拒绝。
 - 本地证据包为 `/tmp/tig-c01-trace.cxXYEb7H/evidence.tar.gz`，SHA-256 为 `0aa373e4aba2147e0fdb9eea35b64456d90bb820e484e3a6d0b3b1d5080fd0d8`。K02 的原始断言仍保留为红。
+
+## 统一基线后的 trace 复验
+
+本轮从 `df8eccccdf00b75e4c8d02fe1621efff159a1de1` 快进。冻结 C 在不存在 revision 的隔离夹具中调用 `git rev-parse --no-revs --no-flags <operand>`。Git 返回 128，给出 ambiguous argument 及 unknown revision or path 诊断。Tig stderr 是 `tig: No revisions match the given arguments.`、退出 1，未创建脚本要求的屏幕文件，也未启动历史查询。
+
+初始历史沿用已有的隐式路径分类请求。该请求以 C locale 识别 unknown revision，随后给出同一用户诊断。无需分类的输入继续由异步 Git 日志处理，识别到对应 Git 失败时给出同一诊断。仓库错误等其他 128 仍由原错误路径处理。无参数和显式 pathspec 的正常启动没有新增探测，trace 是否设置不改变输入或查询计划。
+
+Git 子进程用 `GIT_PAGER=cat` 禁止分页。只读沙箱通常将自己的 `core.fsmonitor=false` 追加到调用方的 `GIT_CONFIG_COUNT` 项，保留其他配置及顺序。Apple Git 实测编号配置的最后一项优先，但 `GIT_CONFIG_PARAMETERS` 又优先于编号项。遇到非空 `GIT_CONFIG_PARAMETERS` 或不能安全扩展的 count 时，继续使用 `-c core.fsmonitor=false`。禁写沙箱、`GIT_OPTIONAL_LOCKS=0` 和 `GIT_NO_LAZY_FETCH=1` 均保留。
+
+- **status** 继续消费一次 sandboxed porcelain v2 的真实数据。该查询已经提供分支、ahead/behind、冲突、重命名、未追踪和供写操作校验的原始记录。原 `diff-index`、`diff-files`、`ls-files` 三条不能替代分支数据及现有快照校验，追加它们会重复读取。
+- **历史** 继续消费按显示需求投影的 NUL 字段，显式分隔的路径无需经过三次分类。冻结 C 历史格式把 `%N` 紧贴 `%x03` 终止符。隔离 Git notes 夹具在一行只放 ETX 后，真实 C 格式对一个提交产生两个独立的 ETX 行。冻结 C 的 notes 状态以独立 ETX 行结束。Rust 查询对此提交仍产生一条带八个 NUL 分隔符的记录，notes 内容没有进入该历史记录的分帧。
+
+冻结 C 三脚本共通过 11 条断言。候选复跑结果如下。
+
+- `main/no-matching-commmits-test` 两条原断言通过。stderr 逐字匹配，未生成禁用的屏幕文件。
+- `main/filter-args-test` 的 grep 现在捕获真实 `git rev-parse` 和 `git log`，两条原追踪断言均失败并留下实际差分。提交正文一致，选中行仍为第 15 行对 C 的第 1 行，屏幕断言失败。原脚本进程返回 0，K02 按断言判红。
+- `status/file-filter-test` 的屏幕和 stderr 通过，实际 trace 含 `git rev-parse --no-revs --no-flags subdir` 和一次过滤的 `git status --porcelain=v2`。原脚本在寻找 `diff-index` 时以 1 退出，后续断言未到达。实际 trace 无 `update-index`。
+
+行为提交 `f6eec2aa98286c3dac722b278c9aa24fc7485293`。Rust 1.97 arm64 的 `cargo build --locked --offline --release --target aarch64-apple-darwin` 通过，同参数的 test 中 `tig` 和 `tig-pick` 各通过 34 条。LF 隐式及显式、用户编号配置和 `GIT_CONFIG_PARAMETERS` 回退的隔离 status 各有实际 trace，文件、索引与 refs 快照不变。W01 锁验收及 R05 普通、过滤和 APFS 非 UTF-8 索引夹具通过，R05 对应前后快照逐字节一致。固定十万提交仓库的未设置、空值和显式 trace 三次增量 PTY smoke 均通过首屏、跳至第一笔及恢复回收。未运行正式性能门。
+
+本地证据包 `/tmp/tig-c01-close.oVomyUaF/evidence.tar.gz` 的 SHA-256 为 `2c00cef97f3e34eabe52cf806f94926d591eb51f4c0e139d94fc0cebeb881f4a`。候选二进制 SHA-256 为 `10dabf65ccc6c39b658c956a734f6e52861ad341ed0ef815658c72e0fa928d14`。

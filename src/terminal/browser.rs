@@ -115,6 +115,7 @@ struct PaneState {
     diff_exact_tag: bool,
     diff_raw_refs: bool,
     diff_describe: Option<Vec<u8>>,
+    main_back: Vec<(usize, usize, Option<Arc<str>>)>,
     references: Option<references::References>,
     reference_history_revision: Option<OsString>,
     initial_history: bool,
@@ -176,6 +177,7 @@ impl PaneState {
             diff_exact_tag: false,
             diff_raw_refs: false,
             diff_describe: None,
+            main_back: Vec::new(),
             references: None,
             reference_history_revision: None,
             initial_history: false,
@@ -214,18 +216,27 @@ impl PaneState {
             .collect();
         let filter = config.enabled(b"file-filter", true);
         let mut input = input;
-        let path_start = input
-            .iter()
-            .position(|arg| arg == "--")
-            .map(|at| at + 1)
-            .or_else(|| {
-                (self.format == Format::History
-                    && !*stdin
-                    && (!filter || config.enabled(b"show-changes", true))
-                    && input.iter().any(|arg| !arg.as_bytes().starts_with(b"-")))
-                .then(|| context.implicit_path_start(&input).ok().flatten())
-                .flatten()
-            });
+        let mut path_start = input.iter().position(|arg| arg == "--").map(|at| at + 1);
+        if path_start.is_none()
+            && self.format == Format::History
+            && !*stdin
+            && (!filter || config.enabled(b"show-changes", true))
+            && input.iter().any(|arg| !arg.as_bytes().starts_with(b"-"))
+        {
+            match context.implicit_path_start(&input) {
+                Ok(start) => path_start = start,
+                Err(error)
+                    if self.initial_history
+                        && error
+                            .get_ref()
+                            .and_then(|error| error.downcast_ref::<crate::git::OutputStatus>())
+                            .is_some_and(crate::git::OutputStatus::unknown_revision) =>
+                {
+                    return Err(io::Error::other("No revisions match the given arguments."));
+                }
+                Err(_) => {} // The data query reports failures that are not argument classification.
+            }
+        }
         self.history_paths.clear();
         if let Some(start) = path_start {
             if filter {
@@ -236,9 +247,7 @@ impl PaneState {
         }
         if self.format == Format::History {
             let (mut history, command) = History::command(options.clone(), &input, *stdin);
-            let (decorations, tags) = references::history_ref_snapshot(context, config)?;
-            history.decorations = decorations;
-            history.tags = Some(tags);
+            history.decorations = references::history_refs(context, config, Some(&mut history))?;
             self.history = Some(history);
             *args = command;
         } else {
@@ -454,7 +463,8 @@ impl PaneState {
             self.pending_line = None;
             self.pending_oid = None;
         }
-        if self.pending_oid.is_none()
+        if !(self.initial_history && self.center_selection)
+            && self.pending_oid.is_none()
             && let Some(line) = self.pending_line
             && line < self.rows.len()
         {
@@ -481,7 +491,9 @@ impl PaneState {
         self.command = None;
         self.input = None;
         self.pending_oid = None;
-        if let Some(line) = self.pending_line.take() {
+        if !(self.initial_history && self.center_selection)
+            && let Some(line) = self.pending_line.take()
+        {
             self.position = line.min(self.rows.len().saturating_sub(1));
         }
         if let Some((path, line, offset)) = self.pending_patch_line.take()
@@ -507,6 +519,8 @@ impl PaneState {
         if self.label != "diff"
             || self.stage.is_some()
             || self.diff_exact_tag
+            // Parent navigation only supplements an existing refs row.
+            || self.history_diff_refs.as_ref().is_some_and(String::is_empty)
             || self.diff_has_tags == Some(false) && std::env::var_os("TIG_LS_REMOTE").is_none()
             || self
                 .rows
@@ -720,6 +734,17 @@ impl PaneState {
         }
     }
 
+    fn center_on_selection(&mut self, height: usize) {
+        if height > 0
+            && self.pending_line.is_none()
+            && std::mem::take(&mut self.center_selection)
+            && (self.position < self.top || self.position >= self.top.saturating_add(height))
+        {
+            self.top = self.position.saturating_sub(height / 2);
+            self.top_segment = 0;
+        }
+    }
+
     fn align_viewport(&mut self, width: usize, visible: usize) {
         if self.pending_line.is_some() && (self.paths.is_some() || self.center_selection) {
             return;
@@ -735,11 +760,7 @@ impl PaneState {
         if std::mem::take(&mut self.center_reference) && self.rows.len() > visible {
             self.top = self.position.saturating_sub(visible.saturating_sub(1) / 2);
         }
-        if std::mem::take(&mut self.center_selection)
-            && (self.position < self.top || self.position >= self.top.saturating_add(visible))
-        {
-            self.top = self.position.saturating_sub(visible / 2);
-        }
+        self.center_on_selection(visible);
         self.top = self.top.min(self.position);
         if visible > 0 && self.position >= self.top.saturating_add(visible) {
             self.top = if self.status_data.is_some() {
@@ -889,6 +910,15 @@ pub(super) struct Browser {
     help: Option<help::Help>,
 }
 
+fn parse_split_step(input: &[u8]) -> Option<f64> {
+    let text = std::str::from_utf8(input).ok()?;
+    let step = match text.strip_suffix('%') {
+        Some(percent) => percent.parse::<f64>().ok()? / 100.0,
+        None => text.parse().ok()?,
+    };
+    step.is_finite().then_some(step)
+}
+
 fn git_source(args: &[&str], extra: Vec<OsString>, stdin: bool) -> Source {
     Source::Git {
         args: args.iter().map(OsString::from).chain(extra).collect(),
@@ -904,8 +934,14 @@ impl Browser {
         config: Config,
         viewport: Rect,
     ) -> io::Result<Self> {
-        if launch.stdin == StdinRoute::Diff && context.discover()?.is_none() {
-            return Err(io::Error::other("Not a git repository"));
+        if matches!(launch.stdin, StdinRoute::Raw | StdinRoute::Diff)
+            && context.discover()?.is_none()
+        {
+            return Err(io::Error::other(if launch.stdin == StdinRoute::Raw {
+                "No revisions match the given arguments."
+            } else {
+                "Not a git repository"
+            }));
         }
         let launch_args = launch.args.clone();
         let forward = launch.stdin == StdinRoute::Git;
@@ -962,13 +998,14 @@ impl Browser {
         let focus = usize::from(format == Format::Diff);
         let mut pane = PaneState::new(label, format, source);
         pane.paths = paths::View::initial(format, &launch.args);
+        pane.initial_history = format == Format::History;
         pane.configure_history(&context, &config, &history_args, viewport.width)?;
         if format == Format::Raw {
             pane.configure_raw_history(&config);
         }
-        pane.initial_history = format == Format::History;
         pane.pending_line = launch.initial_line;
-        pane.center_selection = format == Format::Log && launch.initial_line.is_some();
+        pane.center_selection =
+            matches!(format, Format::History | Format::Log) && launch.initial_line.is_some();
         pane.center_diff_selection = format == Format::Diff && launch.initial_line.is_some();
         if pane.label == "diff" {
             pane.diff_formats = config.values(b"reference-format").to_vec();
@@ -1244,8 +1281,11 @@ impl Browser {
                             || pane.paths.is_some())
                     {
                         pane.status = Some(output.to_string());
-                    } else if !output.status.success() {
-                        if self.config.pick && pane.initial_history && pane.rows.is_empty() {
+                    } else if !output.status.success() && !pane.external_pager {
+                        if pane.initial_history
+                            && pane.rows.is_empty()
+                            && (self.config.pick || output.unknown_revision())
+                        {
                             return Err(io::Error::other(
                                 "No revisions match the given arguments.",
                             ));
@@ -1299,6 +1339,20 @@ impl Browser {
             .chain(self.help.iter_mut().filter_map(|help| help.saved.as_mut()))
         {
             changed |= pane.project_local_changes();
+            if pane.initial_history
+                && pane.center_selection
+                && let Some(line) = pane.pending_line
+                && (!pane.loading()
+                    || (line < pane.rows.len()
+                        && pane
+                            .local_changes
+                            .as_ref()
+                            .is_none_or(|local| !local.projection_pending())))
+            {
+                pane.position = line.min(pane.rows.len().saturating_sub(1));
+                pane.pending_line = None;
+                changed = true;
+            }
             if !pane.loading() && std::mem::take(&mut pane.initial_history) && pane.rows.is_empty()
             {
                 return Err(io::Error::other("No revisions match the given arguments."));
@@ -1470,17 +1524,15 @@ impl Browser {
             .as_ref()
             .filter(|pane| pane.format == Format::History)
             .and_then(|pane| pane.history.as_ref());
-        let tags = history.and_then(|history| history.tags.as_ref());
-        pane.diff_has_tags = tags.map(|tags| !tags.is_empty());
-        pane.diff_exact_tag = tags.is_some_and(|tags| tags.contains(oid));
-        pane.history_diff_refs = history
-            .filter(|history| history.tags.is_some())
-            .map(|history| {
-                history
-                    .decorations
-                    .get(oid)
-                    .map_or_else(String::new, |refs| History::ref_text(refs))
-            });
+        let history = history.filter(|history| history.tags_loaded);
+        pane.diff_has_tags = history.map(|history| !history.tagged.is_empty());
+        pane.diff_exact_tag = history.is_some_and(|history| history.tagged.contains(oid));
+        pane.history_diff_refs = history.map(|history| {
+            history
+                .decorations
+                .get(oid)
+                .map_or_else(String::new, |refs| History::ref_text(refs))
+        });
         pane.diff_revision = Some(oid.into());
         self.panes[1] = None;
         self.previous_detail = None;
@@ -1836,34 +1888,43 @@ impl Browser {
         self.split_areas(area)
     }
 
-    fn split_areas(&self, area: Rect) -> [Rect; 2] {
-        let vertical = match self.config.value(b"vertical-split") {
-            Some(b"vertical") => true,
-            Some(b"horizontal" | b"no") => false,
+    fn vertical_split(&self, area: Rect) -> bool {
+        match self.config.value(b"vertical-split") {
+            Some(b"vertical" | b"yes" | b"true" | b"1") => true,
+            Some(b"horizontal" | b"no" | b"false" | b"0") => false,
             _ => {
                 area.width > 160
                     || u32::from(area.width) > 4 * u32::from(area.height.saturating_sub(1))
             }
-        } && area.width >= 3;
-        let (total, option, default) = if vertical {
-            (area.width, b"split-view-width".as_slice(), 50)
-        } else {
-            (area.height, b"split-view-height".as_slice(), 67)
-        };
-        let child = self
-            .config
+        }
+    }
+
+    fn split_step(&self, option: &[u8]) -> f64 {
+        self.config
             .value(option)
-            .and_then(|value| {
-                let value = std::str::from_utf8(value).ok()?;
-                if let Some(percent) = value.strip_suffix("%") {
-                    let percent: u32 = percent.parse().ok()?;
-                    Some((u32::from(total) * percent.min(99) / 100) as u16)
-                } else {
-                    value.parse().ok()
-                }
+            .and_then(parse_split_step)
+            .unwrap_or(if option == b"split-view-width" {
+                0.5
+            } else {
+                0.67
             })
-            .unwrap_or((u32::from(total) * default / 100) as u16);
-        let child = child.clamp(1, total.saturating_sub(1).max(1));
+    }
+
+    fn split_areas(&self, area: Rect) -> [Rect; 2] {
+        let vertical = self.vertical_split(area) && area.width >= 3;
+        let (total, option, minimum) = if vertical {
+            (area.width, b"split-view-width".as_slice(), 4)
+        } else {
+            (area.height, b"split-view-height".as_slice(), 4)
+        };
+        let step = self.split_step(option);
+        let child = if step >= 1.0 {
+            step
+        } else {
+            f64::from(total) * step
+        } as u16;
+        let minimum = minimum.min(total / 2);
+        let child = child.clamp(minimum, total - minimum);
         if vertical {
             let child = child.max(2);
             let left = total - child;
@@ -1879,6 +1940,21 @@ impl Browser {
 
     pub(super) fn update(&mut self, views: &mut [AppView; 2], area: Rect) -> io::Result<()> {
         self.viewport = area;
+        if self.panes[0]
+            .as_ref()
+            .is_some_and(|pane| pane.label == "main" && pane.center_selection)
+        {
+            let height = self.areas(Rect {
+                height: area.height.saturating_sub(1),
+                ..area
+            })[0]
+                .height
+                .saturating_sub(1);
+            self.panes[0]
+                .as_mut()
+                .unwrap()
+                .center_on_selection(usize::from(height));
+        }
         let areas = self.areas(area);
         for (i, ((pane, view), area)) in self.panes.iter_mut().zip(views).zip(areas).enumerate() {
             if let Some(pane) = pane
@@ -2033,6 +2109,15 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_steps_keep_units_and_signed_deltas() {
+        assert_eq!(parse_split_step(b"50%"), Some(0.5));
+        assert_eq!(parse_split_step(b"+25%"), Some(0.25));
+        assert_eq!(parse_split_step(b"-17%"), Some(-0.17));
+        assert_eq!(parse_split_step(b"24"), Some(24.0));
+        assert_eq!(parse_split_step(b"NaN"), None);
+    }
 
     #[test]
     fn history_batches_preserve_selection_and_unterminated_line() {

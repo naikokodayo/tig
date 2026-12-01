@@ -166,13 +166,17 @@ pub(super) fn author_fit(
         text
     };
     let room = column.resolve(natural);
-    field(
-        out,
-        text,
-        room.min(available),
-        false,
-        if room > 10 { delimiter } else { "" },
-    );
+    if room > available {
+        field(out, text, available.saturating_add(1), false, "");
+    } else {
+        field(
+            out,
+            text,
+            room,
+            false,
+            if room > 10 { delimiter } else { "" },
+        );
+    }
 }
 
 #[link(name = "ncurses")]

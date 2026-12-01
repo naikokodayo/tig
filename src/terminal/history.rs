@@ -138,10 +138,13 @@ pub(super) struct History {
     options: HistoryOptions,
     graph: Graph,
     columns: Vec<([(usize, usize); 3], usize)>,
+    merges: Vec<bool>,
+    pub(super) tagged: std::collections::HashSet<Arc<str>>,
+    pub(super) selected_branches: HashMap<Arc<str>, OsString>,
     local_widths: [usize; 3],
     widths: [usize; 3],
     pub(super) decorations: HashMap<Arc<str>, String>,
-    pub(super) tags: Option<std::collections::HashSet<Arc<str>>>,
+    pub(super) tags_loaded: bool,
 }
 
 impl History {
@@ -189,8 +192,13 @@ impl History {
             rows.push(text);
         }
         self.columns.splice(index..index, synthetic.columns);
+        self.merges.splice(index..index, synthetic.merges);
         self.local_widths = synthetic.widths;
         rows
+    }
+
+    pub(super) fn merge_at(&self, index: usize) -> bool {
+        self.options.graph == Mode::Off || self.merges.get(index) == Some(&true)
     }
 
     fn graph_column(&self, index: usize) -> usize {
@@ -199,6 +207,7 @@ impl History {
 
     pub(super) fn remove_local(&mut self, index: usize, count: usize) {
         self.columns.drain(index..index + count);
+        self.merges.drain(index..index + count);
         self.local_widths = [0; 3];
     }
 
@@ -275,10 +284,13 @@ impl History {
             graph: Graph::new(options.graph),
             options,
             columns: Vec::new(),
+            merges: Vec::new(),
+            tagged: Default::default(),
+            selected_branches: HashMap::new(),
             local_widths: [0; 3],
             widths: [0; 3],
             decorations: HashMap::new(),
-            tags: Default::default(),
+            tags_loaded: false,
         }
     }
 
@@ -332,6 +344,8 @@ impl History {
             }
         }
         self.columns.push((positions, text.len()));
+        self.merges
+            .push(!self.options.first_parent && parents.contains(&b' '));
         if self.options.graph != Mode::Off {
             let parents: Vec<_> = parents
                 .split(|&byte| byte == b' ')
@@ -399,7 +413,7 @@ impl History {
             cells::field(
                 output,
                 value,
-                column.resolve(width),
+                column.resolve(width).min(available),
                 matches!(
                     self.options.date.as_ref(),
                     b"relative" | b"relative-compact"

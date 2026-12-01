@@ -257,25 +257,38 @@ pub(in crate::terminal) fn history_decorations(
     context: &Context,
     config: &Config,
 ) -> io::Result<HashMap<Arc<str>, String>> {
-    history_ref_snapshot(context, config).map(|(decorations, _)| decorations)
+    history_refs(context, config, None)
 }
 
-pub(super) fn history_ref_snapshot(
+pub(super) fn history_refs(
     context: &Context,
     config: &Config,
-) -> io::Result<(
-    HashMap<Arc<str>, String>,
-    std::collections::HashSet<Arc<str>>,
-)> {
+    mut history: Option<&mut History>,
+) -> io::Result<HashMap<Arc<str>, String>> {
     let mut decorations = HashMap::<_, String>::new();
     let mut replaced = std::collections::HashSet::new();
-    let names = named_refs(context, config)?;
-    let tags = names
-        .iter()
-        .filter(|item| matches!(item.rank, 5 | 6))
-        .map(|item| item.oid.clone())
-        .collect();
-    for item in names {
+    for item in named_refs(context, config)? {
+        let branch = match item.rank {
+            0 | 1 if item.key.as_bytes().starts_with(b"refs/heads/") => Some(item.name.as_os_str()),
+            2 | 3 => item
+                .name
+                .as_bytes()
+                .splitn(2, |&b| b == b'/')
+                .nth(1)
+                .map(OsStr::from_bytes),
+            _ => None,
+        };
+        if let Some(history) = history.as_deref_mut() {
+            if let Some(branch) = branch {
+                history
+                    .selected_branches
+                    .entry(item.oid.clone())
+                    .or_insert_with(|| branch.to_owned());
+            }
+            if matches!(item.rank, 5 | 6) {
+                history.tagged.insert(item.oid.clone());
+            }
+        }
         if !item.visible || (item.rank == 8 && !replaced.insert(item.oid.clone())) {
             continue;
         }
@@ -307,7 +320,10 @@ pub(super) fn history_ref_snapshot(
         text.push_str(right);
         text.push(' ');
     }
-    Ok((decorations, tags))
+    if let Some(history) = history {
+        history.tags_loaded = true;
+    }
+    Ok(decorations)
 }
 
 fn list(
@@ -668,9 +684,7 @@ impl PaneState {
         let (mut parser, args) =
             History::command(options.clone(), &[revision.clone(), "--".into()], false);
         if options.refs {
-            let (decorations, tags) = history_ref_snapshot(context, config)?;
-            parser.decorations = decorations;
-            parser.tags = Some(tags);
+            parser.decorations = history_refs(context, config, Some(&mut parser))?;
         }
         self.history = Some(parser);
         self.source = Source::Git { args, stdin: false };
