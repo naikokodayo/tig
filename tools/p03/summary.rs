@@ -1,5 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use std::{collections::BTreeMap, fs, io, path::Path, str::FromStr};
+use std::{collections::BTreeMap, convert::TryFrom, fs, io, path::Path, str::FromStr};
+
+#[repr(C)]
+struct Timebase {
+    numer: u32,
+    denom: u32,
+}
+
+extern "C" {
+    fn mach_timebase_info(info: *mut Timebase) -> i32;
+}
 
 fn read<T: FromStr>(path: &Path) -> Option<T> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
@@ -66,7 +76,29 @@ fn main() -> io::Result<()> {
     assert_eq!(percentile(&[1, 2, 3, 4], 95), 4);
 
     let dir = std::env::args_os().nth(1).expect("usage: summary RUN-DIR");
+    if dir == "--timebase" {
+        let mut info = Timebase { numer: 0, denom: 0 };
+        if unsafe { mach_timebase_info(&mut info) } != 0 || info.numer == 0 || info.denom == 0 {
+            return Err(io::Error::other("mach_timebase_info failed"));
+        }
+        println!("{}\t{}", info.numer, info.denom);
+        return Ok(());
+    }
     let dir = Path::new(&dir);
+    let raw_timebase = fs::read_to_string(dir.join("mach-timebase.tsv"))?;
+    let timebase: Vec<u128> = raw_timebase
+        .split_whitespace()
+        .map(|n| n.parse::<u32>().map(u128::from))
+        .collect::<Result<_, _>>()
+        .map_err(io::Error::other)?;
+    let [numer, denom] = timebase.as_slice() else {
+        return Err(io::Error::other(
+            "expected Mach timebase numerator and denominator",
+        ));
+    };
+    if *numer == 0 || *denom == 0 {
+        return Err(io::Error::other("invalid Mach timebase"));
+    }
     let raw = fs::read_to_string(dir.join("samples.tsv"))?;
     let mut groups = BTreeMap::<_, Group>::new();
     let mut extra = format!(
@@ -90,7 +122,10 @@ fn main() -> io::Result<()> {
             .map(|field| field.parse().ok())
             .collect();
         let idle = match phase.as_slice() {
-            [_, _, _, Some(cpu), Some(window), _] if *window > 0 => Some(cpu * 1_000_000 / window),
+            [_, _, _, Some(cpu), Some(window), _] if *window > 0 => {
+                u64::try_from(u128::from(*cpu) * numer * 1_000_000 / (u128::from(*window) * denom))
+                    .ok()
+            }
             _ => None,
         };
         let sampled_rss = fs::read_to_string(sample.join("phase-peak-rss.tsv")).unwrap_or_default();
