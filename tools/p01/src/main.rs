@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
+mod c03;
 mod resources;
 
 const ROWS: u16 = 24;
@@ -28,10 +29,14 @@ fn check(value: libc::c_int) -> io::Result<()> {
 }
 
 fn pty() -> io::Result<(File, File)> {
+    sized_pty(ROWS, COLS)
+}
+
+fn sized_pty(rows: u16, cols: u16) -> io::Result<(File, File)> {
     let (mut master, mut slave) = (-1, -1);
     let mut size = libc::winsize {
-        ws_row: ROWS,
-        ws_col: COLS,
+        ws_row: rows,
+        ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
@@ -265,6 +270,46 @@ fn supervise(args: &[std::ffi::OsString]) -> io::Result<()> {
     Ok(())
 }
 
+fn spawn_session(
+    mut cmd: Command,
+    master: File,
+    control: UnixStream,
+    peer: UnixStream,
+    limit: Duration,
+    no_tty: bool,
+) -> io::Result<(Session, Instant)> {
+    let fd = peer.as_raw_fd();
+    unsafe {
+        cmd.pre_exec(move || {
+            check(libc::setsid())?;
+            if !no_tty {
+                check(libc::ioctl(libc::STDOUT_FILENO, libc::TIOCSCTTY.into(), 0))?;
+            }
+            check(libc::fcntl(fd, libc::F_SETFD, 0))
+        });
+    }
+    let start = Instant::now();
+    let child = cmd
+        .spawn()
+        .map_err(|error| io::Error::other(format!("spawn: {error}")))?;
+    drop(cmd);
+    drop(peer);
+    Ok((
+        Session {
+            child,
+            master,
+            control,
+            screen: vt100::Parser::new(ROWS, COLS, 0),
+            transcript: Vec::new(),
+            limit,
+            observed_exit: None,
+            profile_pid: None,
+            sampled_rss: 0,
+        },
+        start,
+    ))
+}
+
 fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::Result<bool> {
     let limit = match std::env::var("TIG_PTY_TIMEOUT_MS") {
         Ok(value) => Duration::from_millis(value.parse().map_err(io::Error::other)?),
@@ -445,32 +490,7 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         .stdin(stdin)
         .stdout(slave.try_clone()?)
         .stderr(File::create(evidence.join("stderr.bin"))?);
-    unsafe {
-        cmd.pre_exec(move || {
-            check(libc::setsid())?;
-            if !no_tty {
-                check(libc::ioctl(libc::STDOUT_FILENO, libc::TIOCSCTTY.into(), 0))?;
-            }
-            check(libc::fcntl(fd, libc::F_SETFD, 0))
-        });
-    }
-    let start = Instant::now();
-    let child = cmd
-        .spawn()
-        .map_err(|error| io::Error::other(format!("spawn: {error}")))?;
-    drop(cmd);
-    drop(peer);
-    let mut session = Session {
-        child,
-        master,
-        control,
-        screen: vt100::Parser::new(ROWS, COLS, 0),
-        transcript: Vec::new(),
-        limit,
-        observed_exit: None,
-        profile_pid: None,
-        sampled_rss: 0,
-    };
+    let (mut session, start) = spawn_session(cmd, master, control, peer, limit, no_tty)?;
     let pid = if notify {
         let mut bytes = [0; 4];
         session.control.read_exact(&mut bytes)?;
@@ -942,8 +962,14 @@ fn main() -> io::Result<()> {
     if args.first().is_some_and(|arg| arg == "--supervise") {
         return supervise(&args[1..]);
     }
+    if let [option, binary, evidence] = args.as_slice() {
+        if option == "--c03" {
+            return c03::run(Path::new(binary), Path::new(evidence));
+        }
+    }
     let [binary, repo, evidence, scenario] = args.as_slice() else {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
+        eprintln!("       tig-pty-baseline --c03 BIN NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;

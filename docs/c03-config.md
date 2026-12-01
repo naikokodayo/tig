@@ -16,7 +16,10 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 "$cargo197" build --locked --offline --release --target aarch64-apple-darwin
 binary="$PWD/target/aarch64-apple-darwin/release/tig"
 smoke="$(mktemp -d /tmp/tig-c03-smoke.XXXXXX)"
-python3 tools/compat/c03.py "$binary" "$smoke/cases"
+RUSTC="$(rustup which --toolchain 1.81.0 rustc)" \
+  "$(rustup which --toolchain 1.81.0 cargo)" build --locked --offline --release \
+  --manifest-path tools/p01/Cargo.toml
+tools/p01/target/release/tig-pty-baseline --c03 "$binary" "$smoke/cases"
 ```
 
 配对测试把固定上游树分别解包到独立 C 和候选目录，每侧使用隔离 HOME 和 PATH，PATH 中的 `tig` 分别指向已构建的上游 C 与本地候选。通过原 Makefile 的 `SYSTEM_TIG=1` 钩子保留原测试框架。
@@ -50,3 +53,10 @@ macOS 26.6（25G5057c）、Apple Git 2.50.1、Rust 1.97.0。锁定 release 产�
 - 合入后 arm64 release 再次构建，12 个 Rust 单测和 C03 PTY 回归通过。额外验证 `:set commit-order = reverse` 重载历史选项，`:view-log`、`:view-main` 切换到对应视图，原 C 无匹配诊断及退出 1 保留。
 - 合入后的 C02 session、cancel、signal 及 P04 两组分栏动作全部通过，termios 恢复且进程回收。此轮仅验证动作和恢复。
 - 合入后重跑保留的配置、脚本、解绑、注释和搜索原断言，六个脚本仍通过 25 条断言。注释和搜索屏幕仍有日期、引用等显示差异。产物 SHA-256 为 `feeba6075b71f39b8542aa5d7636071a8a7a758137a7f61169a010938a47b720`。
+
+
+## Rust 验收入口
+
+`tig-pty-baseline --c03` 创建隔离 Git 仓库和 HOME，复用 P01 的 PTY 会话和五秒 C03 超时。11 个会话保留原 smoke 的所有断言，每个会话另核对 termios 恢复，并在结果目录保留输入脚本和原始 PTY 字节。
+
+在 macOS arm64 上通过 11 个 C03 会话、12 个生产单测和 5 个驱动单测。使用冻结夹具、tigrc 和原 P01 场景名复跑 small、merge、history、diff、pipe、raw、rev、resize，固定 C 和 Rust 候选各通过 8/8。锁定离线 release 构建通过，日志和原始结果位于本机 `/tmp/tig-c03-rust.EgIe6E`。
