@@ -17,6 +17,7 @@ mod c03;
 #[path = "../../p03/history.rs"]
 mod history;
 mod k01;
+mod pick;
 mod r04;
 mod resources;
 mod search;
@@ -230,9 +231,10 @@ fn supervise(args: &[std::ffi::OsString]) -> io::Result<()> {
     let foreground = args[1] == "--foreground";
     let notify = foreground || args[1] == "--notify";
     let redirect = args[1] == "--redirect";
+    let pick_io = matches!(args[1].to_str(), Some("--pick-io" | "--pick-tty-stderr"));
     let subject = &args[if notify {
         2
-    } else if redirect {
+    } else if redirect || pick_io {
         3
     } else {
         1
@@ -241,6 +243,22 @@ fn supervise(args: &[std::ffi::OsString]) -> io::Result<()> {
     command.args(&subject[1..]);
     if redirect {
         command.stdout(File::create(&args[2])?);
+    }
+    if pick_io {
+        let evidence = Path::new(&args[2]);
+        command.stdout(File::create(evidence.join("stdout"))?);
+        let stderr = File::create(evidence.join("stderr"))?;
+        // Curses in the old wrapper uses stderr when stdin is a tty.
+        if args[1] == "--pick-io" {
+            command.stderr(stderr);
+        }
+        match fs::read(evidence.join("stdin")) {
+            Ok(input) => {
+                command.stdin(pipe_input(&input)?);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     let resources = std::env::var_os("TIG_P03_RESOURCES").map(PathBuf::from);
     if let Some(dir) = &resources {
@@ -1169,6 +1187,9 @@ fn main() -> io::Result<()> {
     if Path::new(&argv0).file_name() == Some(OsStr::new("git")) {
         return c02_git_shim(&argv0, &args);
     }
+    if args.first().is_some_and(|arg| arg == "--pick-editor") {
+        return pick::editor();
+    }
     if args.first().is_some_and(|arg| arg == "--w02-helper") {
         return w02::helper(&args[1..]);
     }
@@ -1242,6 +1263,17 @@ fn main() -> io::Result<()> {
             );
         }
     }
+    if let [option, wrapper, c_bin, candidate, compat, evidence] = args.as_slice() {
+        if option == "--tig-pick" {
+            return pick::run(
+                Path::new(wrapper),
+                Path::new(c_bin),
+                Path::new(candidate),
+                Path::new(compat),
+                Path::new(evidence),
+            );
+        }
+    }
     if let [option, baseline, candidate, evidence] = args.as_slice() {
         if option == "--k01" {
             return k01::run(
@@ -1256,6 +1288,7 @@ fn main() -> io::Result<()> {
         eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot|--w02 BIN NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --k01 C_BIN RUST_BIN NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --search-history C_BIN RUST_BIN FROZEN_TEST_TMP_MAIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --tig-pick C_WRAPPER C_BIN_DIR RUST_PICK COMPAT_WRAPPER NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;

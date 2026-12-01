@@ -788,6 +788,7 @@ pub(super) struct Browser {
     search_regex: Option<regex::Regex>,
     prompt_history: prompt_history::History,
     pub(super) external: Option<External>,
+    pub(super) picked: Option<String>,
     history_args: Vec<OsString>,
     status_parent: Option<StatusParent>,
     status_cli: bool,
@@ -901,6 +902,7 @@ impl Browser {
             search_regex: None,
             prompt_history,
             external: None,
+            picked: None,
             history_args,
             status_parent: None,
             status_cli: launch.view == View::Status,
@@ -1113,6 +1115,11 @@ impl Browser {
                     {
                         pane.status = Some(output.to_string());
                     } else if !output.status.success() {
+                        if self.config.pick && pane.initial_history && pane.rows.is_empty() {
+                            return Err(io::Error::other(
+                                "No revisions match the given arguments.",
+                            ));
+                        }
                         return Err(io::Error::other(output));
                     }
                     if output.status.success()
@@ -1543,11 +1550,15 @@ impl Browser {
                 if self.enter_path()? || (self.focus == 0 && self.references_history(false)?) {
                     return Ok(true);
                 }
+                let height = self.areas(area)[self.focus].height;
                 let pane = self.panes[self.focus].as_mut().unwrap();
                 if let Some(row) = pane.patch.jump(pane.position) {
                     pane.position = row;
                     pane.segment = 0;
                     pane.status = None;
+                    if pane.stage.is_some() {
+                        pane.center_on_diff_selection(usize::from(height.saturating_sub(2)));
+                    }
                 } else if self.focus == 0 && pane.selected_oid().is_some() {
                     self.open_diff(true)?;
                 } else {

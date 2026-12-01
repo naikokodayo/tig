@@ -38,6 +38,7 @@ pub type CliError = std::convert::Infallible;
 #[derive(Debug, Eq, PartialEq)]
 pub struct Launch {
     pub view: View,
+    pub pick: bool,
     pub args: Vec<OsString>,
     pub directories: Vec<PathBuf>,
     pub stdin: StdinRoute,
@@ -48,13 +49,27 @@ impl Launch {
     pub fn context(&self, cwd: &Path) -> io::Result<Context> {
         let mut cwd = cwd.to_path_buf();
         for directory in &self.directories {
-            if directory.as_os_str().is_empty() {
-                return Err(io::Error::from(io::ErrorKind::NotFound));
-            }
-            cwd = cwd.join(directory).canonicalize()?;
-            if !cwd.is_dir() {
-                return Err(io::Error::from(io::ErrorKind::NotADirectory));
-            }
+            let resolved = if directory.as_os_str().is_empty() {
+                Err(io::ErrorKind::NotFound.into())
+            } else {
+                cwd.join(directory).canonicalize().and_then(|path| {
+                    if path.is_dir() {
+                        Ok(path)
+                    } else {
+                        Err(io::ErrorKind::NotADirectory.into())
+                    }
+                })
+            };
+            cwd = resolved.map_err(|error| {
+                if self.pick {
+                    io::Error::other(format!(
+                        "Failed to change directory to {}",
+                        directory.display()
+                    ))
+                } else {
+                    error
+                }
+            })?;
         }
         if matches!(self.view, View::Help | View::Version) {
             return Ok(Context::new(cwd));
@@ -75,6 +90,7 @@ pub fn parse(
         } else {
             View::Pager
         },
+        pick: false,
         args: Vec::new(),
         directories: Vec::new(),
         stdin: StdinRoute::None,

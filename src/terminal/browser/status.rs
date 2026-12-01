@@ -340,6 +340,14 @@ impl Status {
             })
             .unwrap_or(0)
     }
+
+    pub(super) fn section_row(&self, group: Group) -> Option<usize> {
+        self.selections.iter().position(|selection| {
+            selection.as_ref().is_some_and(|selection| {
+                selection.group == group && selection.change.is_none()
+            })
+        })
+    }
 }
 
 #[derive(Default)]

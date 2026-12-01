@@ -21,6 +21,7 @@ type Words = Vec<Vec<u8>>;
 
 #[derive(Default)]
 pub(crate) struct Config {
+    pub(crate) pick: bool,
     settings: BTreeMap<Vec<u8>, Words>,
     colors: BTreeMap<Vec<u8>, Words>,
     bindings: BTreeMap<Vec<u8>, Vec<Binding>>,
@@ -44,10 +45,15 @@ pub(crate) fn home_path(path: &OsStr, cwd: &Path) -> PathBuf {
     cwd.join(path)
 }
 
+pub(crate) const PICK_COMMIT: &[u8] = b"\0pick-commit";
+
 impl Config {
-    pub(crate) fn load(context: &Context) -> io::Result<Self> {
+    pub(crate) fn load(context: &Context, pick: bool) -> io::Result<Self> {
         let cwd = &context.cwd;
-        let mut config = Self::default();
+        let mut config = Self {
+            pick,
+            ..Self::default()
+        };
         let builtin = match env::var_os("TIGRC_SYSTEM") {
             Some(path) if path.is_empty() => true,
             Some(path) => {
@@ -62,7 +68,19 @@ impl Config {
         if builtin && config.read(include_bytes!("../tigrc"), Path::new("<built-in>"), cwd, 0) {
             return Err(io::Error::other("Error in built-in config"));
         }
-        if let Some(path) = env::var_os("TIGRC_USER") {
+        if pick {
+            // The upstream helper sources TIGRC_USER or ~/.tigrc and bypasses XDG.
+            let path = env::var_os("TIGRC_USER")
+                .filter(|path| !path.is_empty())
+                .unwrap_or_else(|| "~/.tigrc".into());
+            let _ = config.file(Path::new(&path), cwd, 0);
+            config.store(&mut [
+                b"bind".to_vec(),
+                b"main".to_vec(),
+                b"<Enter>".to_vec(),
+                PICK_COMMIT.to_vec(),
+            ]);
+        } else if let Some(path) = env::var_os("TIGRC_USER") {
             if !path.is_empty() {
                 let _ = config.file(Path::new(&path), cwd, 0);
             }
