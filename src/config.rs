@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::git::Context;
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    style::{Color, Modifier, Style},
+};
+use std::{
+    collections::BTreeMap,
+    env,
+    ffi::{OsStr, OsString},
+    fs, io,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+};
+
+type Words = Vec<Vec<u8>>;
+
+#[derive(Default)]
+pub(crate) struct Config {
+    settings: BTreeMap<Vec<u8>, Words>,
+    colors: BTreeMap<Vec<u8>, Words>,
+    bindings: BTreeMap<Vec<u8>, Vec<Binding>>,
+}
+
+struct Binding {
+    spelling: Vec<u8>,
+    keys: Vec<KeyEvent>,
+    request: Words,
+}
+
+pub(crate) fn home_path(path: &OsStr, cwd: &Path) -> PathBuf {
+    if let Some(tail) = path.as_bytes().strip_prefix(b"~/") {
+        if let Some(home) = env::var_os("HOME") {
+            return PathBuf::from(home).join(OsStr::from_bytes(tail));
+        }
+    }
+    cwd.join(path)
+}
+
+impl Config {
+    pub(crate) fn load(context: &Context) -> io::Result<Self> {
+        let cwd = &context.cwd;
+        let mut config = Self::default();
+        let builtin = match env::var_os("TIGRC_SYSTEM") {
+            Some(path) if path.is_empty() => true,
+            Some(path) => {
+                config.file(&home_path(&path, cwd), cwd, 0)?;
+                false
+            }
+            None => !config.file(Path::new("/usr/local/etc/tigrc"), cwd, 0)?,
+        };
+        if builtin {
+            config.read(include_bytes!("../tigrc"), Path::new("<built-in>"), cwd, 0)?;
+        }
+        if let Some(path) = env::var_os("TIGRC_USER") {
+            if !path.is_empty() {
+                config.file(&home_path(&path, cwd), cwd, 0)?;
+            }
+        } else {
+            let xdg = env::var_os("XDG_CONFIG_HOME")
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "~/.config".into());
+            let path = home_path(&xdg, cwd).join("tig/config");
+            if !config.file(&path, cwd, 0)? {
+                config.file(&home_path(OsStr::new("~/.tigrc"), cwd), cwd, 0)?;
+            }
+        }
+        if let Some(diff) = env::var_os("TIG_DIFF_OPTS").filter(|value| !value.is_empty()) {
+            config
+                .settings
+                .insert(b"diff-options".to_vec(), words(diff.as_bytes(), false)?);
+        }
+        config.read_git(context)?;
+        Ok(config)
+    }
+
+    fn read_git(&mut self, context: &Context) -> io::Result<()> {
+        let output = context
+            .command(["config", "--null", "--list"], false)
+            .output()?;
+        if !output.status.success() {
+            return Ok(());
+        }
+        for entry in output.stdout.split(|&byte| byte == 0) {
+            let Some(i) = entry.iter().position(|&byte| byte == b'\n') else {
+                continue;
+            };
+            let (key, value) = (&entry[..i], &entry[i + 1..]);
+            if let Some(name) = key.strip_prefix(b"tig.color.") {
+                let mut args = vec![b"color".to_vec(), name.to_vec()];
+                if let Ok(values) = words(value, false) {
+                    args.extend(values);
+                    self.set(&mut args);
+                }
+            } else if let Some(scope) = key.strip_prefix(b"tig.bind.") {
+                let mut args = vec![b"bind".to_vec(), scope.to_vec()];
+                if let Ok(values) = words(value, false) {
+                    args.extend(values);
+                    self.set(&mut args);
+                }
+            } else if let Some(name) = key.strip_prefix(b"tig.") {
+                if let Ok(mut values) = words(value, false) {
+                    if values.is_empty() {
+                        values.push(Vec::new());
+                    }
+                    self.settings.insert(name.to_vec(), values);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn file(&mut self, path: &Path, cwd: &Path, depth: usize) -> io::Result<bool> {
+        if depth >= 32 {
+            return Err(io::Error::other("too many nested tigrc sources"));
+        }
+        match fs::read(path) {
+            Ok(bytes) => {
+                self.read(&bytes, path, cwd, depth)?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read(&mut self, bytes: &[u8], origin: &Path, cwd: &Path, depth: usize) -> io::Result<()> {
+        let mut line = Vec::new();
+        for (i, part) in bytes.split(|&byte| byte == b'\n').enumerate() {
+            let part = part.trim_ascii_end();
+            if let Some(part) = part.strip_suffix(b"\\")
+                && !part.trim_ascii_start().starts_with(b"#")
+                && !part.trim_ascii_start().starts_with(b"bind ")
+            {
+                line.extend_from_slice(part);
+                continue;
+            }
+            line.extend_from_slice(part);
+            let args = words(&line, true);
+            line.clear();
+            let mut args = match args {
+                Ok(args) => args,
+                Err(error) => {
+                    eprintln!("tig warning: {}:{}: {error}", origin.display(), i + 1);
+                    continue;
+                }
+            };
+            match args.as_slice() {
+                [command, path] if command == b"source" => {
+                    let path = home_path(OsStr::from_bytes(path), cwd);
+                    if !self.file(&path, cwd, depth + 1)? {
+                        eprintln!("tig warning: File does not exist: {}", path.display());
+                    }
+                }
+                [command, quiet, path] if command == b"source" && quiet == b"-q" => {
+                    let path = home_path(OsStr::from_bytes(path), cwd);
+                    self.file(&path, cwd, depth + 1)?;
+                }
+                _ => {
+                    self.set(&mut args);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set(&mut self, args: &mut [Vec<u8>]) -> bool {
+        match args {
+            [command, name, op, value @ ..]
+                if command == b"set" && op == b"=" && !value.is_empty() =>
+            {
+                normalize_option(name);
+                self.settings.insert(std::mem::take(name), value.to_vec());
+            }
+            [command, name, op, value @ ..]
+                if command == b"set" && op == b"+=" && !value.is_empty() =>
+            {
+                normalize_option(name);
+                self.settings
+                    .entry(std::mem::take(name))
+                    .or_default()
+                    .extend_from_slice(value);
+            }
+            [command, name, value @ ..] if command == b"color" && value.len() >= 2 => {
+                self.colors.insert(std::mem::take(name), value.to_vec());
+            }
+            [command, scope, keys, request @ ..] if command == b"bind" && !request.is_empty() => {
+                let Ok(parsed) = parse_keys(keys) else {
+                    return false;
+                };
+                let bindings = self.bindings.entry(std::mem::take(scope)).or_default();
+                bindings.retain(|binding| binding.keys != parsed);
+                bindings.push(Binding {
+                    spelling: std::mem::take(keys),
+                    keys: parsed,
+                    request: request.to_vec(),
+                });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(crate) fn value(&self, name: &[u8]) -> Option<&[u8]> {
+        self.settings.get(name)?.first().map(Vec::as_slice)
+    }
+
+    pub(crate) fn enabled(&self, name: &[u8], default: bool) -> bool {
+        self.value(name)
+            .map_or(default, |value| matches!(value, b"yes" | b"true" | b"1"))
+    }
+
+    pub(crate) fn tab_size(&self) -> usize {
+        self.value(b"tab-size")
+            .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
+            .filter(|size| (1..=1024).contains(size))
+            .unwrap_or(8)
+    }
+
+    pub(crate) fn values(&self, name: &[u8]) -> &[Vec<u8>] {
+        self.settings.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn binding(&self, scope: &str, keys: &[KeyEvent]) -> (Option<&[Vec<u8>]>, bool) {
+        let mut request = None;
+        let mut prefix = false;
+        for scope in [scope.as_bytes(), b"generic"] {
+            for binding in self.bindings.get(scope).into_iter().flatten() {
+                if binding.keys == keys && request.is_none() {
+                    request = Some(binding.request.as_slice());
+                }
+                prefix |= binding.keys.len() > keys.len() && binding.keys.starts_with(keys);
+            }
+        }
+        (request, prefix)
+    }
+
+    pub(crate) fn style(&self, scope: &str, name: &[u8], text: &str) -> Style {
+        let scoped = [scope.as_bytes(), b".", name].concat();
+        let Some(values) = self
+            .colors
+            .get(&scoped)
+            .or_else(|| self.colors.get(name))
+            .or_else(|| {
+                self.colors
+                    .iter()
+                    .filter(|(prefix, _)| text.as_bytes().starts_with(prefix))
+                    .max_by_key(|(prefix, _)| prefix.len())
+                    .map(|(_, values)| values)
+            })
+            .or_else(|| self.colors.get(b"default".as_slice()))
+        else {
+            return Style::default();
+        };
+        let mut style = Style::default();
+        if let Some(color) = color(&values[0]) {
+            style = style.fg(color);
+        }
+        if let Some(color) = color(&values[1]) {
+            style = style.bg(color);
+        }
+        for attribute in &values[2..] {
+            style = style.add_modifier(match attribute.as_slice() {
+                b"blink" => Modifier::SLOW_BLINK,
+                b"bold" => Modifier::BOLD,
+                b"dim" => Modifier::DIM,
+                b"reverse" | b"standout" => Modifier::REVERSED,
+                b"underline" => Modifier::UNDERLINED,
+                _ => Modifier::empty(),
+            });
+        }
+        style
+    }
+
+    pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
+        use io::Write;
+        let mut out = io::BufWriter::new(fs::File::create(path)?);
+        for (command, name, words) in self
+            .settings
+            .iter()
+            .map(|(name, words)| ("set", name, words))
+            .chain(
+                self.colors
+                    .iter()
+                    .map(|(name, words)| ("color", name, words)),
+            )
+        {
+            write!(out, "{command} ")?;
+            write_word(&mut out, name)?;
+            if command == "set" {
+                write!(out, " =")?;
+            }
+            for word in words {
+                write!(out, " ")?;
+                write_word(&mut out, word)?;
+            }
+            writeln!(out)?;
+        }
+        for (scope, bindings) in &self.bindings {
+            for binding in bindings {
+                write!(out, "bind ")?;
+                for word in [scope, &binding.spelling]
+                    .into_iter()
+                    .chain(&binding.request)
+                {
+                    write_word(&mut out, word)?;
+                    write!(out, " ")?;
+                }
+                writeln!(out)?;
+            }
+        }
+        out.flush()
+    }
+}
+
+fn normalize_option(name: &mut [u8]) {
+    for byte in name {
+        *byte = if *byte == b'_' {
+            b'-'
+        } else {
+            byte.to_ascii_lowercase()
+        };
+    }
+}
+
+fn color(value: &[u8]) -> Option<Color> {
+    Some(match value {
+        b"default" => Color::Reset,
+        b"black" => Color::Black,
+        b"blue" => Color::Blue,
+        b"cyan" => Color::Cyan,
+        b"green" => Color::Green,
+        b"magenta" => Color::Magenta,
+        b"red" => Color::Red,
+        b"white" => Color::White,
+        b"yellow" => Color::Yellow,
+        number => Color::Indexed(
+            std::str::from_utf8(number.strip_prefix(b"color").unwrap_or(number))
+                .ok()?
+                .parse()
+                .ok()?,
+        ),
+    })
+}
+
+fn write_word(out: &mut impl io::Write, word: &[u8]) -> io::Result<()> {
+    if word.is_empty()
+        || word
+            .iter()
+            .any(|b| b.is_ascii_whitespace() || b"'\x22#".contains(b))
+    {
+        out.write_all(b"\"")?;
+        for &byte in word {
+            if matches!(byte, b'\x22' | b'\\') {
+                out.write_all(b"\\")?;
+            }
+            out.write_all(&[byte])?;
+        }
+        out.write_all(b"\"")
+    } else {
+        out.write_all(word)
+    }
+}
+
+pub(crate) fn words(mut bytes: &[u8], comments: bool) -> io::Result<Words> {
+    let mut result = Vec::new();
+    while let Some(&first) = bytes.trim_ascii_start().first() {
+        bytes = bytes.trim_ascii_start();
+        if comments && first == b'#' {
+            break;
+        }
+        let mut word = Vec::new();
+        let mut quote = None;
+        while let Some((&byte, rest)) = bytes.split_first() {
+            if quote.is_none() && byte.is_ascii_whitespace() {
+                break;
+            }
+            bytes = rest;
+            match quote {
+                Some(delimiter) if byte == delimiter => quote = None,
+                Some(_) if byte == b'\\' && !rest.is_empty() => {
+                    word.push(rest[0]);
+                    bytes = &rest[1..];
+                }
+                None if matches!(byte, b'\'' | b'\x22') => quote = Some(byte),
+                _ => word.push(byte),
+            }
+        }
+        if quote.is_some() {
+            return Err(io::Error::other("unclosed quote"));
+        }
+        result.push(word);
+    }
+    Ok(result)
+}
+
+pub(crate) fn parse_keys(bytes: &[u8]) -> io::Result<Vec<KeyEvent>> {
+    let mut text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+    let mut keys = Vec::new();
+    while !text.is_empty() {
+        let mut modifiers = KeyModifiers::NONE;
+        let code = if let Some((name, rest)) =
+            text.strip_prefix('<').and_then(|s| s.split_once('>'))
+        {
+            text = rest;
+            let lower = name.to_ascii_lowercase();
+            let mut name = lower.as_str();
+            for (prefix, flag) in [
+                ("ctrl-", KeyModifiers::CONTROL),
+                ("c-", KeyModifiers::CONTROL),
+                ("esc-", KeyModifiers::ALT),
+                ("m-", KeyModifiers::ALT),
+            ] {
+                if let Some(rest) = name.strip_prefix(prefix) {
+                    name = rest;
+                    modifiers |= flag;
+                }
+            }
+            match name {
+                "enter" | "return" => KeyCode::Enter,
+                "esc" | "escape" => KeyCode::Esc,
+                "tab" => KeyCode::Tab,
+                "backspace" | "back" => KeyCode::Backspace,
+                "up" => KeyCode::Up,
+                "down" => KeyCode::Down,
+                "left" => KeyCode::Left,
+                "right" => KeyCode::Right,
+                "home" => KeyCode::Home,
+                "end" => KeyCode::End,
+                "pgdown" | "pagedown" => KeyCode::PageDown,
+                "pgup" | "pageup" => KeyCode::PageUp,
+                "del" => KeyCode::Delete,
+                "ins" => KeyCode::Insert,
+                "space" => KeyCode::Char(' '),
+                "hash" => KeyCode::Char('#'),
+                "lt" | "lessthan" => KeyCode::Char('<'),
+                name if name.chars().count() == 1 => KeyCode::Char(name.chars().next().unwrap()),
+                name if name.starts_with('f') => {
+                    KeyCode::F(name[1..].parse().map_err(io::Error::other)?)
+                }
+                _ => return Err(io::Error::other(format!("unknown key <{name}>"))),
+            }
+        } else {
+            let ch = text.chars().next().unwrap();
+            text = &text[ch.len_utf8()..];
+            KeyCode::Char(ch)
+        };
+        keys.push(KeyEvent::new(code, modifiers));
+    }
+    Ok(keys)
+}
+
+pub(crate) fn expand(
+    arg: &[u8],
+    mut lookup: impl FnMut(&[u8]) -> Option<OsString>,
+) -> io::Result<OsString> {
+    let mut result = Vec::new();
+    let mut bytes = arg;
+    while let Some(i) = bytes.iter().position(|&b| b == b'%') {
+        result.extend_from_slice(&bytes[..i]);
+        bytes = &bytes[i + 1..];
+        match bytes {
+            [b'%', rest @ ..] => {
+                result.push(b'%');
+                bytes = rest;
+            }
+            [b'(', rest @ ..] => {
+                let end = rest
+                    .iter()
+                    .position(|&b| b == b')')
+                    .ok_or_else(|| io::Error::other("unclosed command variable"))?;
+                let value = lookup(&rest[..end])
+                    .ok_or_else(|| io::Error::other("unknown command variable"))?;
+                result.extend_from_slice(value.as_bytes());
+                bytes = &rest[end + 1..];
+            }
+            _ => result.push(b'%'),
+        }
+    }
+    result.extend_from_slice(bytes);
+    Ok(OsString::from_vec(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_and_variable_expansion_preserve_argument_bytes() {
+        let args = words(b"echo '' \"two words\" '%(file)' %%(file) # comment", true).unwrap();
+        let expanded = args
+            .iter()
+            .map(|arg| {
+                expand(arg, |name| {
+                    (name == b"file").then(|| OsString::from_vec(b"-a \xff\n".to_vec()))
+                })
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            expanded
+                .iter()
+                .map(|arg| arg.as_bytes())
+                .collect::<Vec<_>>(),
+            [
+                b"echo".as_slice(),
+                b"",
+                b"two words",
+                b"-a \xff\n",
+                b"%(file)"
+            ]
+        );
+    }
+}

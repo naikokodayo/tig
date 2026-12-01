@@ -7,11 +7,30 @@ pub(super) const SHOW_ARGS: &[&str] = &[
     "--no-ext-diff",
     "--no-textconv",
     "--pretty=fuller",
-    "--use-mailmap",
     "--decorate=short",
     "--root",
     "--patch-with-stat",
 ];
+
+pub(super) fn refs(decoration: &str) -> String {
+    decoration
+        .trim_end_matches(')')
+        .split(", ")
+        .map(|name| {
+            if let Some(tag) = name.strip_prefix("tag: ") {
+                format!("<{tag}>")
+            } else {
+                let name = name.strip_prefix("HEAD -> ").unwrap_or(name);
+                if name.contains('/') {
+                    format!("{{{name}}}")
+                } else {
+                    format!("[{name}]")
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 pub(super) fn commit(line: &[u8]) -> Option<&str> {
     let oid = line
@@ -120,6 +139,42 @@ impl Patch {
         )
     }
 
+    pub(super) fn file_at(&self, row: usize) -> Option<&std::ffi::OsStr> {
+        let commit = self.at(row)?;
+        let index = commit
+            .files
+            .partition_point(|file| file.start <= row)
+            .checked_sub(1)?;
+        let file = &commit.files[index];
+        file.new.as_deref().or(file.old.as_deref())
+    }
+
+    pub(super) fn find_line(
+        &self,
+        revision: &str,
+        path: &std::ffi::OsStr,
+        line: usize,
+    ) -> Option<usize> {
+        let (revision, old) = revision
+            .strip_suffix('^')
+            .map_or((revision, false), |oid| (oid, true));
+        let commit = self
+            .commits
+            .iter()
+            .find(|commit| commit.oid.as_deref() == Some(revision))?;
+        let file = commit.files.iter().find(|file| {
+            let candidate = if old { &file.old } else { &file.new };
+            candidate.as_deref() == Some(path)
+        })?;
+        file.lines.iter().find_map(|&(row, side, number)| {
+            (side == old && number == line.saturating_add(1)).then_some(row)
+        })
+    }
+
+    pub(super) fn commit_at(&self, row: usize) -> Option<&str> {
+        self.at(row)?.oid.as_deref()
+    }
+
     pub(super) fn jump(&self, row: usize) -> Option<usize> {
         let commit = self.at(row)?;
         let index = commit.stat.binary_search(&row).ok()?;
@@ -163,7 +218,8 @@ fn stat_entry(line: &[u8]) -> bool {
     let value = line[sep + 1..].trim_ascii();
     line.starts_with(b" ")
         && !line.starts_with(b"    ")
-        && (value.starts_with(b"Bin ")
+        && (value == b"Bin"
+            || value.starts_with(b"Bin ")
             || value == b"Unmerged"
             || (value.first().is_some_and(u8::is_ascii_digit)
                 && value
@@ -255,6 +311,46 @@ mod tests {
         assert!(oid.ends_with('^'));
         assert_eq!((path.as_bytes(), line), (&b"x\xff"[..], 1));
         assert_eq!(patch.origin(10).unwrap().2, 6);
+        assert_eq!(patch.find_line(&oid, path, line), Some(7));
         assert!(patch.origin(11).is_none());
     }
+}
+
+pub(super) fn view_cells(text: &str) -> (&'static str, Vec<&str>) {
+    if stat_entry(text.as_bytes())
+        && let Some(pipe) = text.rfind('|')
+    {
+        let (name, mut rest) = text.split_at(pipe);
+        let mut cells = vec![name];
+        let boundaries: &[char] = if rest.contains("Bin") {
+            &['B', ' ', '-', ' ', 'b']
+        } else {
+            &['+', '-']
+        };
+        for &boundary in boundaries {
+            if let Some(index) = rest.find(boundary) {
+                let (cell, tail) = rest.split_at(index);
+                if !cell.is_empty() {
+                    cells.push(cell);
+                }
+                rest = tail;
+            }
+        }
+        if !rest.is_empty() {
+            cells.push(rest);
+        }
+        return ("diff-stat", cells);
+    }
+    let kind = if commit(text.as_bytes()).is_some() {
+        "commit"
+    } else if text == "---" {
+        "diff-start"
+    } else if text.starts_with("diff --") {
+        "diff-header"
+    } else if text.starts_with("Author:") || text.starts_with("Date:") {
+        ""
+    } else {
+        "default"
+    };
+    (kind, vec![text])
 }
