@@ -8,8 +8,14 @@ permissions:
 jobs:
   candidate:
     runs-on: macos-26
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Select Rust 1.97.0
         run: |
           test "$(uname -m)" = arm64
@@ -19,34 +25,92 @@ jobs:
           export RUSTC="$(rustup which --toolchain 1.97.0 rustc)"
           cargo="$(rustup which --toolchain 1.97.0 cargo)"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/tig-target"
-          "$cargo" test --locked --release
-          "$cargo" install --locked --path . --bin tig --bin tig-pick --root "$RUNNER_TEMP/tig-install"
+          "$cargo" fetch --locked --target aarch64-apple-darwin
+          "$cargo" fetch --locked --target aarch64-apple-darwin --manifest-path tools/p01/Cargo.toml
+          "$cargo" test --locked --offline --release
+          "$cargo" install --locked --offline --path . --bin tig --bin tig-pick --root "$RUNNER_TEMP/tig-install"
           for product in tig tig-pick; do
             test -x "$RUNNER_TEMP/tig-install/bin/$product"
             test "$(lipo -archs "$RUNNER_TEMP/tig-install/bin/$product")" = arm64
           done
           "$RUNNER_TEMP/tig-install/bin/tig" --version
           test ! -e "$RUNNER_TEMP/tig-install/bin/test-graph"
-          "$cargo" build --locked --release --bin test-graph
-      - name: Compare installed candidate with frozen upstream
+      - name: Smoke test installed Tig in a PTY
         run: |
+          fixture="$(mktemp -d /tmp/tig-install.XXXXXX)"
+          export HOME="$fixture/home" GIT_CONFIG_NOSYSTEM=1 TERM=xterm-256color
+          mkdir "$HOME"
+          cd "$fixture"
+          /usr/bin/git init -q
+          printf 'before\n' > tracked
+          /usr/bin/git add tracked
+          /usr/bin/git -c user.name=Smoke -c user.email=smoke@example.invalid commit -qm release-smoke-commit
+          printf 'changed\n' >> tracked
+          smoke() {
+            local view="$1"
+            shift
+            printf ':save-display %s/%s.screen\n:quit\n' "$fixture" "$view" > actions
+            TIG_SCRIPT="$fixture/actions" /usr/bin/script -q "$RUNNER_TEMP/tig-$view.pty" \
+              /bin/bash -c 'stty rows 24 cols 100; exec "$@"' tig \
+              "$RUNNER_TEMP/tig-install/bin/tig" "$@" </dev/null >/dev/null
+            cp "$fixture/$view.screen" "$RUNNER_TEMP/tig-$view.screen"
+          }
+          smoke small
+          smoke status status
+          grep -F release-smoke-commit "$RUNNER_TEMP/tig-small.screen"
+          grep -F "M tracked" "$RUNNER_TEMP/tig-status.screen"
+      - name: Run full K02 release gate
+        id: k02
+        run: |
+          work="$(mktemp -d /tmp/tig-ci.XXXXXX)"
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
           upstream=d0e095978f15f90f273cb3dc7c496d65d290afe6
-          git fetch --no-tags --depth=1 https://github.com/jonas/tig.git "$upstream"
-          test "$(git rev-parse FETCH_HEAD)" = "$upstream"
-          brew install ncurses readline pcre2
+          parent=27c78f45d74a8dda5e4b3cdac03e02d06898fc5f
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          git merge-base --is-ancestor "$parent" "$GITHUB_SHA"
+          git merge-base --is-ancestor "$upstream" "$GITHUB_SHA"
+          git cat-file -e "${upstream}:test/tools/libtest.sh"
+          xcrun --find clang
+          for tool in /usr/bin/make /usr/bin/script /usr/bin/sandbox-exec /opt/homebrew/bin/brew; do
+            test -x "$tool"
+          done
+          for formula in ncurses readline pcre2; do
+            test -d "/opt/homebrew/opt/$formula/lib" || { echo "Missing frozen C dependency: $formula" >&2; exit 1; }
+          done
           rustc="$(rustup which --toolchain 1.97.0 rustc)"
-          "$rustc" --edition 2021 tools/compat/k02.rs -o "$RUNNER_TEMP/tig-k02"
-          "$RUNNER_TEMP/tig-k02" "$RUNNER_TEMP/tig-paired" \
-            "$RUNNER_TEMP/tig-install/bin/tig" "$RUNNER_TEMP/tig-target/release/test-graph"
-      - name: Preserve paired results
+          "$rustc" --edition 2021 tools/compat/k02-release.rs -o "$work/k02-release"
+          "$work/k02-release" "$GITHUB_SHA" "$work/release" 2>&1 | tee "$work/gate.log"
+          printf '%s\n' "$GITHUB_SHA" | cmp - "$work/release/production-sha"
+          printf '%s\n' "$GITHUB_SHA" | cmp - "$work/release/release-passed"
+      - name: Preserve release gate evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: tig-k02-arm64
           path: |
-            ${{ runner.temp }}/tig-paired/inventory.txt
-            ${{ runner.temp }}/tig-paired/*.log
-            ${{ runner.temp }}/tig-paired/results.tsv
+            ${{ runner.temp }}/tig-*.pty
+            ${{ runner.temp }}/tig-*.screen
+            ${{ steps.k02.outputs.work || runner.temp }}/gate.log
+            ${{ steps.k02.outputs.work || runner.temp }}/release/*.log
+            ${{ steps.k02.outputs.work || runner.temp }}/release/*.version
+            ${{ steps.k02.outputs.work || runner.temp }}/release/production-sha
+            ${{ steps.k02.outputs.work || runner.temp }}/release/release-passed
+            ${{ steps.k02.outputs.work || runner.temp }}/release/strict-exit
+            ${{ steps.k02.outputs.work || runner.temp }}/release/release.tsv
+            ${{ steps.k02.outputs.work || runner.temp }}/release/inputs.sha256
+            ${{ steps.k02.outputs.work || runner.temp }}/release/production.tar
+            ${{ steps.k02.outputs.work || runner.temp }}/release/pair/upstream.tar
+            ${{ steps.k02.outputs.work || runner.temp }}/release/pair/*.log
+            ${{ steps.k02.outputs.work || runner.temp }}/release/pair/inventory.txt
+            ${{ steps.k02.outputs.work || runner.temp }}/release/pair/results.tsv
+            ${{ steps.k02.outputs.work || runner.temp }}/release/history/*.diff
+            ${{ steps.k02.outputs.work || runner.temp }}/release/history/*.bin
+            ${{ steps.k02.outputs.work || runner.temp }}/release/status/*.diff
+            ${{ steps.k02.outputs.work || runner.temp }}/release/status/git-argv.bin
+            ${{ steps.k02.outputs.work || runner.temp }}/release/search-*/**/*.screen
+            ${{ steps.k02.outputs.work || runner.temp }}/release/search-*/**/*.diff
+            ${{ steps.k02.outputs.work || runner.temp }}/release/search-*/**/termios.txt
       - name: Verify uninstall
         if: always()
         run: |
