@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod help;
 mod requests;
 mod status;
 pub(super) use requests::External;
@@ -7,7 +8,7 @@ use super::{
     blob,
     diff::{self, Patch, SHOW_ARGS},
     history::{self, History, HistoryOptions},
-    view::{clean, move_to, send_lines},
+    view::{clean, move_to, send_lines, send_rows},
 };
 use crate::{
     cli::{Launch, StdinRoute, View},
@@ -143,6 +144,9 @@ impl PaneState {
 
     fn configure_display(&mut self, config: &Config) {
         self.tab_size = config.tab_size();
+        if self.label == "help" {
+            return;
+        }
         let wrap = matches!(
             self.format,
             Format::Text | Format::Diff | Format::Blob | Format::Log
@@ -437,6 +441,23 @@ impl PaneState {
     }
 
     fn update(&mut self, view: &mut AppView, focused: bool, area: Rect) -> io::Result<()> {
+        if self.label == "help" {
+            let height = usize::from(area.height.saturating_sub(2));
+            let width = usize::from(area.width);
+            self.align_viewport(width, height);
+            let mut lines = self
+                .visible_rows(width, height)
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>();
+            lines.resize(height, String::new());
+            lines.push(self.help_title(area.width, height));
+            lines.extend(
+                self.status
+                    .iter()
+                    .map(|status| clean(status, self.tab_size)),
+            );
+            return send_rows(view, focused, lines.into_iter());
+        }
         let visible = usize::from(area.height.saturating_sub(1))
             .saturating_sub(usize::from(self.status.is_some()));
         let width = usize::from(area.width);
@@ -483,6 +504,7 @@ pub(super) struct Browser {
     history_args: Vec<OsString>,
     status_parent: Option<([Option<PaneState>; 2], usize, bool, Option<String>)>,
     status_cli: bool,
+    help: Option<help::Help>,
 }
 
 fn git_source(args: &[&str], extra: Vec<OsString>, stdin: bool) -> Source {
@@ -575,6 +597,7 @@ impl Browser {
             history_args,
             status_parent: None,
             status_cli: launch.view == View::Status,
+            help: None,
         };
         match &pane.source {
             Source::Status => app.load_status(&mut pane)?,
@@ -605,12 +628,17 @@ impl Browser {
         self.panes
             .iter()
             .flatten()
+            .chain(self.help.iter().filter_map(|help| help.saved.as_ref()))
             .find_map(|pane| pane.input.as_ref())
             .map_or(-1, AsRawFd::as_raw_fd)
     }
 
     pub(super) fn loading(&self) -> bool {
-        self.panes.iter().flatten().any(PaneState::loading)
+        self.panes
+            .iter()
+            .flatten()
+            .chain(self.help.iter().filter_map(|help| help.saved.as_ref()))
+            .any(PaneState::loading)
     }
 
     pub(super) fn receive(&mut self, input_ready: bool) -> io::Result<bool> {
@@ -624,6 +652,7 @@ impl Browser {
                 .panes
                 .iter_mut()
                 .flatten()
+                .chain(self.help.iter_mut().filter_map(|help| help.saved.as_mut()))
                 .find(|pane| pane.input.is_some())
         {
             let mut bytes = [0; 64 * 1024];
@@ -642,11 +671,17 @@ impl Browser {
         }
         // Bound each pass so a full producer queue cannot starve keyboard input.
         for event in (0..8).map_while(|_| self.events.try_recv().ok()) {
-            let Some(pane) = self.panes.iter_mut().flatten().find(|pane| {
-                pane.command
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == event.request_id)
-            }) else {
+            let Some(pane) = self
+                .panes
+                .iter_mut()
+                .flatten()
+                .chain(self.help.iter_mut().filter_map(|help| help.saved.as_mut()))
+                .find(|pane| {
+                    pane.command
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == event.request_id)
+                })
+            else {
                 continue;
             };
             match event.kind {
@@ -883,6 +918,24 @@ impl Browser {
     }
 
     pub(super) fn key(&mut self, key: KeyCode, area: Rect) -> io::Result<bool> {
+        if self.help.is_some() {
+            match key {
+                KeyCode::Enter => {
+                    self.enter_help();
+                    return Ok(true);
+                }
+                KeyCode::Char('R') => {
+                    self.refresh_help();
+                    return Ok(true);
+                }
+                KeyCode::Esc | KeyCode::Char('q' | 'm' | 'l') => self.close_help(),
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('O') => return Ok(false),
+                _ => {}
+            }
+            if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
+                return Ok(true);
+            }
+        }
         match key {
             KeyCode::Tab | KeyCode::BackTab
                 if self.panes.iter().all(Option::is_some) && !self.zoom =>
@@ -950,7 +1003,8 @@ impl Browser {
             | KeyCode::End
             | KeyCode::Char('j' | 'k' | 'J' | 'K' | 'Z' | 'g' | ' ') => {
                 let viewport = self.areas(area)[self.focus];
-                let rows = usize::from(viewport.height.saturating_sub(1));
+                let reserved = if self.help.is_some() { 2 } else { 1 };
+                let rows = usize::from(viewport.height.saturating_sub(reserved));
                 let pane = self.panes[self.focus].as_mut().unwrap();
                 pane.status = None;
                 pane.pending_oid = None;
@@ -1077,18 +1131,26 @@ impl Browser {
                     b"title-blur".as_slice()
                 };
                 let style = self.config.style(pane.label, title, "");
+                let help = pane.label == "help";
+                let title_y = if help {
+                    area.y + area.height.saturating_sub(2)
+                } else {
+                    area.y
+                };
                 frame
                     .buffer_mut()
-                    .set_style(Rect::new(area.x, area.y, area.width, 1), style);
-                let mut first_row = area.y + 1;
+                    .set_style(Rect::new(area.x, title_y, area.width, 1), style);
+                let mut first_row = area.y + u16::from(!help);
                 if let Some(status) = &pane.status {
                     let style = self.config.style(pane.label, b"status", status);
+                    let y = if help { area.bottom() - 1 } else { first_row };
                     frame
                         .buffer_mut()
-                        .set_style(Rect::new(area.x, first_row, area.width, 1), style);
-                    first_row += 1;
+                        .set_style(Rect::new(area.x, y, area.width, 1), style);
+                    first_row += u16::from(!help);
                 }
-                let visible = usize::from(area.bottom().saturating_sub(first_row));
+                let end = if help { title_y } else { area.bottom() };
+                let visible = usize::from(end.saturating_sub(first_row));
                 let indices: Box<dyn Iterator<Item = usize>> = if pane.wrap {
                     Box::new(
                         pane.visible_rows(usize::from(area.width), visible)

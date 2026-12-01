@@ -71,17 +71,24 @@ pub(super) fn send_lines(
     len: usize,
     lines: impl Iterator<Item = String>,
 ) -> io::Result<()> {
-    view.set_focused(focused);
     let focus = if focused { '*' } else { ' ' };
     let line = if len == 0 { 0 } else { pos + 1 };
     let reference = reference.map_or(String::new(), |text| format!(" {text}"));
     let title = format!("[{label}{focus}]{reference} line {line} of {len}");
+    send_rows(view, focused, std::iter::once(title).chain(lines))
+}
+
+pub(super) fn send_rows(
+    view: &mut AppView,
+    focused: bool,
+    lines: impl Iterator<Item = String>,
+) -> io::Result<()> {
+    view.set_focused(focused);
     view.host()
         .send(
             "lines",
             JsonValue::Array(
-                std::iter::once(title)
-                    .chain(lines)
+                lines
                     .map(|line| JsonValue::String(if line.is_empty() { " ".into() } else { line }))
                     .collect(),
             ),

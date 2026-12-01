@@ -66,3 +66,15 @@ PTY 启动命令、截图、终端字节、termios 和快照保存在 `/tmp/tig-
 剩余差异集中在 W01 的暂存、分块和部分应用请求，W02 的 editor 请求，以及主视图的未提交变化行及其向 stage 的导航。以 `tig status` 启动后切换到主视图的原脚本路径仍有缺口，`stage/default` 提前结束。合并补丁复用 R02 现有的组合 diff 解析，逐侧 hunk 来源尚未扩展。此轮限定 macOS arm64，未测量发布性能门。
 
 原始回放日志与夹具保留在 `/tmp/tig-r05.u5nzr8Rr/c` 和 `/tmp/tig-r05-final.KxmAceoj/rust`。
+
+## 与生产帮助视图合并
+
+在 R05 提交 `1bb7e1e689be488a1323d65d7c2beaa73d07daf2` 上合并生产冻结提交 `115c728d7667d8e5d5585ae7d06a3a79631d309b`。状态和 stage 标题沿用 NSH 的行输出。帮助返回恢复原有面板、焦点和缩放状态，从帮助请求 status 或 stage 时先恢复其下方的视图，再执行 C03 请求。
+
+`Browser::selected_change() -> Option<&Selection>` 是 W01 可复用的只读接口。调用者以 `Selection.group` 获取区段，以 `Selection.change == None` 识别可选的整个区段。`Change.code` 保留 Git 状态码，`path` 和 `old_path` 是仓库根目录相对的原字节 `OsString`。持有跨刷新的选择时应先克隆，并在实际写入前重新验证。
+
+`read_only_command` 依赖绝对路径 `/usr/bin/sandbox-exec`。缺失或系统无法启动它时，初始 `tig status` 返回非零和启动错误，交互中的状态或 stage 打开及刷新显示错误。如果沙箱启动后拒绝执行，status 会报告子进程失败并恢复终端，stage 显示子进程诊断。所有路径均保持禁止写入的策略。发布验收须在最低支持的 macOS 实机验证该系统依赖和策略，覆盖正常读取与拒绝写入。此轮实测了沙箱运行和 clean filter 写入拒绝，未移除系统二进制。
+
+Rust 1.97.0 在 `aarch64-apple-darwin` 锁定离线 release 构建成功，18/18 单测通过。合并候选 SHA-256 为 `67de4a0325d47bc934849d63348e5cbfd87899b60eab8abcb48b60ff45a4fb91`。三项 R05 真实 PTY 均通过，前后快照逐字节一致，终端恢复和进程回收通过。
+
+冻结回放覆盖七项 status 夹具、三项 help 夹具及 `prompt/exec`、`save-option`、`xdg-config-home`。12/13 项通过，共 54 条通过断言。唯一脚本差异仍是 `status/file-filter` 缺少 C 专用追踪文件，屏幕和 stderr 两条断言通过。另用两个 PTY 交叉验证 help 实时绑定与搜索、help 到 status/stage 的导航、返回原 stage 与 main、以及 R02 diff 往返。返回屏幕和 termios 均逐字节一致。复跑日志和快照保存在 `/tmp/tig-r05-integrated.E8wyEN8j`。
