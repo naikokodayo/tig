@@ -37,3 +37,9 @@ done
 - 集成提交 `a2313325c5817227f179768e1a90b7326a5046a6` 上的 refs 预探测由调整后的 shim 转发。Rust 1.97.0 锁定 arm64 构建后，三个 C02 场景和普通 `small` 均通过，生产 `c02-signal` 正常退出 1。以短路径调用同一 Rust 驱动的 `--w02` 也通过，覆盖编辑器恢复后的暂存和拒绝覆盖暂存内容的分支切换。短路径让确认行末尾的断言文本在固定宽度 PTY 中可见。冻结的 P02/P04 信号断言保留。
 
 当前以主历史、详情与管道入口验证终端宿主。完整视图、配置、自动仓库刷新和外部编辑器交接由相应后续任务集成。
+
+### 默认历史状态探测复验
+
+在 `c22d643a1043914fd0ff0a297095df3d4b69fc70` 上，使用隔离 HOME、`TIGRC_USER=/dev/null`、空的 `TIGRC_SYSTEM` 和禁用的全局 Git 配置，保留 Tig 内置默认的 `show-changes`。生产二进制以 Rust 1.97、PTY 驱动以 Rust 1.81 锁定离线构建。旧驱动拒绝了生产用 `GIT_PAGER=cat` 启动的无前缀查询。新驱动按实测 argv 转发配置读取、仓库发现、HEAD 和上游引用查询，以及带只读保护的 porcelain v2 状态查询。
+
+状态查询必须禁用可选锁和延迟抓取，并通过生产编号环境或 `-c core.fsmonitor=false` 禁用 fsmonitor。以非空 `GIT_CONFIG_PARAMETERS` 触发生产的 `-c` 回退并另跑一次 `c02-signal`。写入配置、刷新索引、写入符号引用和缺少保护的状态请求均被拒绝。缺失上游时，真实 Git 的 stderr 和退出 128 原样返回。三个默认 C02 场景、普通 `small`、W01 和 W02 交叉会话沿用原断言，证据在 `/tmp/tig-c02-default.XTMzF4/verified`。
