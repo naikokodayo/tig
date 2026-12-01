@@ -20,8 +20,11 @@ jobs:
           cargo="$(rustup which --toolchain 1.97.0 cargo)"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/tig-target"
           "$cargo" test --locked --release
-          "$cargo" install --locked --path . --bin tig --root "$RUNNER_TEMP/tig-install"
-          test "$(lipo -archs "$RUNNER_TEMP/tig-install/bin/tig")" = arm64
+          "$cargo" install --locked --path . --bin tig --bin tig-pick --root "$RUNNER_TEMP/tig-install"
+          for product in tig tig-pick; do
+            test -x "$RUNNER_TEMP/tig-install/bin/$product"
+            test "$(lipo -archs "$RUNNER_TEMP/tig-install/bin/$product")" = arm64
+          done
           "$RUNNER_TEMP/tig-install/bin/tig" --version
           test ! -e "$RUNNER_TEMP/tig-install/bin/test-graph"
           "$cargo" build --locked --release --bin test-graph
@@ -47,8 +50,9 @@ jobs:
       - name: Verify uninstall
         if: always()
         run: |
-          if test -x "$RUNNER_TEMP/tig-install/bin/tig"; then
+          if test -x "$RUNNER_TEMP/tig-install/bin/tig" || test -x "$RUNNER_TEMP/tig-install/bin/tig-pick"; then
             cargo="$(rustup which --toolchain 1.97.0 cargo)"
-            "$cargo" uninstall --root "$RUNNER_TEMP/tig-install" --bin tig tig
+            "$cargo" uninstall --root "$RUNNER_TEMP/tig-install" --bin tig --bin tig-pick tig
             test ! -e "$RUNNER_TEMP/tig-install/bin/tig"
+            test ! -e "$RUNNER_TEMP/tig-install/bin/tig-pick"
           fi
