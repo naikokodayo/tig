@@ -1117,10 +1117,17 @@ impl Browser {
                     self.report(Some("No commit exist for the selected line".into()));
                     return Ok(true);
                 };
-                let source = Self::diff_source(&self.config, Some(&oid), &[], false);
+                let width = if self.panes[0].is_some() && self.viewport.height >= 4 {
+                    let [parent, child] = self.split_areas(self.viewport);
+                    child.width.saturating_sub(u16::from(child.x > parent.x))
+                } else {
+                    self.viewport.width
+                };
+                let source = Self::diff_source(&self.config, Some(&oid), &[], false, width);
                 let mut detail = PaneState::new("diff", Format::Diff, source);
-                detail.diff_revision = Some(oid.clone());
-                detail.pending_patch_line = Some((oid, entry.path, entry.line, 0));
+                detail.diff_revision = Some(oid);
+                // Blame stores a zero-based source line; patch hunk coordinates are one-based.
+                detail.pending_patch_line = Some((entry.path, entry.line.saturating_add(1), 0));
                 let detail = self.start_path(detail)?;
                 self.open_path_child(detail);
             }
