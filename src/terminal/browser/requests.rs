@@ -449,6 +449,9 @@ impl Browser {
         let pane = self.panes[self.focus].as_mut().unwrap();
         pane.position = next.min(pane.rows.len().saturating_sub(1));
         pane.segment = 0;
+        if pane.label == "diff" {
+            pane.center_on_diff_selection(height);
+        }
         if pane.label == "help" && (pane.position < pane.top || pane.position >= pane.top + height)
         {
             pane.top = pane.position.saturating_sub(height / 2);
@@ -842,7 +845,9 @@ impl Browser {
             {
                 let height = usize::from(areas[i].height.saturating_sub(1));
                 pane.configure_display(&self.config);
-                let width = usize::from(areas[i].width);
+                let separator =
+                    u16::from(pane.label == "diff" && i == 1 && areas[1].x > areas[0].x);
+                let width = usize::from(areas[i].width.saturating_sub(separator));
                 pane.align_viewport(width, height);
                 if pane.format == Format::Raw {
                     panes[i].extend(
@@ -908,7 +913,7 @@ impl Browser {
                 }
                 let percent = (top + height).min(total) * 100 / total.max(1);
                 let percent = format!(" {percent}%");
-                let width = usize::from(areas[i].width).saturating_sub(percent.len());
+                let width = width.saturating_sub(percent.len());
                 let title = clean(&title, self.config.tab_size());
                 let title = cells::truncate(&title, width);
                 let padding = width - cells::width(title);
