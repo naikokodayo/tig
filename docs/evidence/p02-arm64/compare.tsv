@@ -1,0 +1,25 @@
+implementation	scenario	first_us	response_us	total_us	exit	signal	killed	termios_restored	tty_bytes	passed	cursor_visible	driver_exit
+c	small	78984	18639	109359	0		false	true	2265	true	true	0
+c	merge	72657		83774	0		false	true	731	true	true	0
+c	history	98575	233	111542	0		false	true	3866	true	true	0
+c	diff	127671	204	157101	0		false	true	4709	true	true	0
+c	pipe	53764		64861	0		false	true	278	true	true	0
+c	raw	101580		112679	0		false	true	355	true	true	0
+c	rev	114510		125603	0		false	true	348	true	true	0
+c	resize	76855	435	90021	0		false	true	6557	true	true	0
+old	small	175271	173005	366990	0		false	true	2711	true	true	0
+old	merge	181831		197560	0		false	true	840	true	true	0
+old	history	187910	412	205260	0		false	true	3513	true	true	0
+old	diff	233645	364	250712	0		false	true	1993	true	true	0
+old	pipe	20491		35608	1		false	false	598	false	true	1
+old	raw	23204		38730	1		false	false	654	false	true	1
+old	rev	79457		94743	1		false	false	668	false	true	1
+old	resize	190119	575	207591	0		false	true	4550	true	true	0
+prototype	small	29623	16830	56889	0		false	true	1142	true	true	0
+prototype	merge	29468		40539	0		false	true	256	true	true	0
+prototype	history	34966	1207	47508	0		false	true	1676	true	true	0
+prototype	diff	32238	1108	44508	0		false	true	2056	true	true	0
+prototype	pipe	11691		22769	0		false	true	160	true	true	0
+prototype	raw	11273		22338	0		false	true	172	true	true	0
+prototype	rev	26502		37637	0		false	true	172	true	true	0
+prototype	resize	34534	2387	48220	0		false	true	2580	true	true	0

@@ -83,6 +83,7 @@ struct Session {
     control: UnixStream,
     screen: vt100::Parser,
     transcript: Vec<u8>,
+    limit: Duration,
 }
 
 impl Drop for Session {
@@ -148,16 +149,26 @@ impl Session {
     }
 
     fn anchor(&mut self, since: Instant, text: &str) -> io::Result<Option<u128>> {
-        while since.elapsed() < LIMIT {
-            if self.read(10)? && self.screen.screen().contents().contains(text) {
+        self.wait_for(since, |screen| screen.contains(text))
+    }
+
+    fn wait_for(
+        &mut self,
+        since: Instant,
+        found: impl Fn(&str) -> bool,
+    ) -> io::Result<Option<u128>> {
+        while since.elapsed() < self.limit {
+            if self.read(10)? && found(&self.screen.screen().contents()) {
                 return Ok(Some(since.elapsed().as_micros()));
             }
         }
         Ok(None)
     }
 
-    fn finish(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.master.write_all(b"Q")?;
+    fn finish(&mut self, quit: bool) -> io::Result<Option<ExitStatus>> {
+        if quit {
+            self.master.write_all(b"Q")?;
+        }
         let started = Instant::now();
         loop {
             self.read(10)?;
@@ -165,7 +176,7 @@ impl Session {
                 while self.read(0)? {}
                 return Ok(Some(status));
             }
-            if started.elapsed() >= LIMIT {
+            if started.elapsed() >= self.limit {
                 return Ok(None);
             }
         }
@@ -184,13 +195,62 @@ fn supervise(args: &[std::ffi::OsString]) -> io::Result<()> {
     let fd = args[0].to_string_lossy().parse().expect("control fd");
     let mut control = unsafe { UnixStream::from_raw_fd(fd) };
     unsafe { check(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC))? };
-    let status = Command::new(&args[1]).args(&args[2..]).status()?;
+    let foreground = args[1] == "--foreground";
+    let notify = foreground || args[1] == "--notify";
+    let redirect = args[1] == "--redirect";
+    let subject = &args[if notify {
+        2
+    } else if redirect {
+        3
+    } else {
+        1
+    }..];
+    let mut command = Command::new(&subject[0]);
+    command.args(&subject[1..]);
+    if redirect {
+        command.stdout(File::create(&args[2])?);
+    }
+    let mut child = command.spawn()?;
+    if notify {
+        control.write_all(&child.id().to_ne_bytes())?;
+    }
+    if foreground {
+        let mut token = [0];
+        control.read_exact(&mut token)?;
+        if token == *b"F" {
+            let tty = File::open("/dev/tty")?;
+            let probe = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    "IFS= read -r line && printf 'p02-foreground:%s\\n' \"$line\"",
+                ])
+                .stdin(tty)
+                .status()?;
+            if !probe.success() {
+                return Err(io::Error::other("foreground terminal client failed"));
+            }
+        }
+    }
+    let status = child.wait()?;
     control.write_all(&status.into_raw().to_ne_bytes())?;
     control.read(&mut [0])?;
     Ok(())
 }
 
 fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::Result<bool> {
+    let limit = match std::env::var("TIG_PTY_TIMEOUT_MS") {
+        Ok(value) => Duration::from_millis(value.parse().map_err(io::Error::other)?),
+        Err(std::env::VarError::NotPresent) => LIMIT,
+        Err(error) => return Err(io::Error::other(error)),
+    };
+    let notify = matches!(scenario, "signal" | "suspend");
+    let no_tty = scenario == "no-tty";
+    let expected_error = match scenario {
+        "no-tty" => "controlling terminal",
+        "startup-error" => "git exit status",
+        "runtime-error" => "git exit status",
+        _ => "",
+    };
     let (args, input, anchor, action): (&[&str], Option<Vec<u8>>, &str, _) = match scenario {
         "small" => (
             &[],
@@ -230,6 +290,29 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             None,
         ),
         "rev" => (&["--stdin"], Some(b"HEAD\n".to_vec()), "p01-small", None),
+        "focus" | "signal" | "suspend" => (&[], None, "p01-history-0256", None),
+        "pager-scroll" => (
+            &[],
+            Some(
+                (1..=32)
+                    .map(|i| format!("p02-pager-{i:03}\n"))
+                    .collect::<String>()
+                    .into_bytes(),
+            ),
+            "p02-pager-001",
+            Some((Action::Key(b'Z'), "of 32", "p02-pager-032")),
+        ),
+        "no-tty" => (&[], Some(b"unused\n".to_vec()), "", None),
+        "startup-error" => (&["show", "p02-missing-revision"], None, "", None),
+        "runtime-error" => (
+            &["--pretty=raw"],
+            Some(
+                b"commit 0000000000000000000000000000000000000000\n\n    p02-missing-object\n"
+                    .to_vec(),
+            ),
+            "p02-missing-object",
+            None,
+        ),
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -249,15 +332,26 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     )?;
     fs::write(
         evidence.join("command.txt"),
-        format!("cwd={repo:?}\nexe={binary:?}\nargs={args:?}\nPTY={ROWS}x{COLS}\nresize_rows={RESIZED_ROWS}\nstart={anchor:?}\naction={action:?}\nquit=Q\n"),
+        format!("cwd={repo:?}\nexe={binary:?}\nargs={args:?}\nscenario={scenario}\nPTY={ROWS}x{COLS}\nresize_rows={RESIZED_ROWS}\nlimit_ms={}\nstart={anchor:?}\naction={action:?}\n", limit.as_millis()),
     )?;
     let (control, peer) = UnixStream::pair()?;
-    control.set_nonblocking(true)?;
+    if notify {
+        control.set_read_timeout(Some(limit))?;
+    } else {
+        control.set_nonblocking(true)?;
+    }
     let fd = peer.as_raw_fd();
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("--supervise")
-        .arg(fd.to_string())
-        .arg(binary)
+    cmd.arg("--supervise").arg(fd.to_string());
+    if scenario == "suspend" {
+        cmd.arg("--foreground");
+    } else if notify {
+        cmd.arg("--notify");
+    } else if scenario == "pager-scroll" {
+        cmd.arg("--redirect")
+            .arg(evidence.canonicalize()?.join("stdout.bin"));
+    }
+    cmd.arg(binary)
         .args(args)
         .current_dir(repo)
         .stdin(stdin)
@@ -266,7 +360,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     unsafe {
         cmd.pre_exec(move || {
             check(libc::setsid())?;
-            check(libc::ioctl(libc::STDOUT_FILENO, libc::TIOCSCTTY.into(), 0))?;
+            if !no_tty {
+                check(libc::ioctl(libc::STDOUT_FILENO, libc::TIOCSCTTY.into(), 0))?;
+            }
             check(libc::fcntl(fd, libc::F_SETFD, 0))
         });
     }
@@ -282,8 +378,21 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         control,
         screen: vt100::Parser::new(ROWS, COLS, 0),
         transcript: Vec::new(),
+        limit,
     };
-    let ready = session.anchor(start, anchor)?;
+    let pid = if notify {
+        let mut bytes = [0; 4];
+        session.control.read_exact(&mut bytes)?;
+        session.control.set_nonblocking(true)?;
+        u32::from_ne_bytes(bytes) as libc::pid_t
+    } else {
+        0
+    };
+    let ready = if anchor.is_empty() {
+        None
+    } else {
+        session.anchor(start, anchor)?
+    };
     let first = session.screen.screen().contents();
     let response = if let (Some(_), Some((input, loaded, expected))) = (ready, action) {
         let mut screen = session.screen.screen().contents();
@@ -307,8 +416,90 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     } else {
         None
     };
+    let mut steps = true;
+    if scenario == "focus" {
+        for (index, (key, expected)) in [
+            (b'\r', "diff --git"),
+            (b'\t', "[diff*]"),
+            (b'Z', "+p01-line-4096"),
+            (b'\t', "[main*]"),
+            (b'j', "[main*] line 2 of 256"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = session.screen.screen().contents();
+            let sent = Instant::now();
+            session.master.write_all(&[key])?;
+            let found = !before.contains(expected) && session.anchor(sent, expected)?.is_some();
+            fs::write(
+                evidence.join(format!("focus-{index}.screen")),
+                session.screen.screen().contents(),
+            )?;
+            steps &= found;
+        }
+        // The selected commit's subject must occur in both independent panes.
+        let linked = "    p01-history-0255";
+        steps &= session.screen.screen().contents().contains(linked)
+            || session.anchor(Instant::now(), linked)?.is_some();
+        session.master.write_all(b"\x1b")?;
+        steps &= session
+            .wait_for(Instant::now(), |screen| !screen.contains("[diff ]"))?
+            .is_some();
+        fs::write(
+            evidence.join("focus-closed.screen"),
+            session.screen.screen().contents(),
+        )?;
+        session.master.write_all(b"\r")?;
+        steps &= session.anchor(Instant::now(), linked)?.is_some();
+    } else if scenario == "signal" {
+        unsafe { check(libc::kill(pid, libc::SIGTERM))? };
+    } else if scenario == "suspend" {
+        session.master.write_all(b"\x1a")?;
+        let sent = Instant::now();
+        let mut stopped = false;
+        while sent.elapsed() < limit {
+            session.read(10)?;
+            let state = Command::new("/bin/ps")
+                .args(["-o", "state=", "-p", &pid.to_string()])
+                .output()?;
+            if state.stdout.starts_with(b"T") {
+                stopped = true;
+                break;
+            }
+        }
+        while session.read(0)? {}
+        let paused = termios(&slave)?;
+        fs::write(
+            evidence.join("suspended-termios.txt"),
+            format!("{paused:?}\n"),
+        )?;
+        steps = stopped
+            && tty_restored(&before, &paused)
+            && !session.screen.screen().hide_cursor()
+            && !session.screen.screen().alternate_screen();
+        if stopped {
+            session.control.write_all(b"F")?;
+            session.master.write_all(b"sentinel\n")?;
+            steps &= session
+                .anchor(Instant::now(), "p02-foreground:sentinel")?
+                .is_some();
+            fs::write(
+                evidence.join("foreground.screen"),
+                session.screen.screen().contents(),
+            )?;
+        } else {
+            session.control.write_all(b"-")?;
+        }
+        unsafe { check(libc::kill(pid, libc::SIGCONT))? };
+        steps &= session.anchor(Instant::now(), anchor)?.is_some();
+    } else if scenario == "runtime-error" {
+        session.master.write_all(b"\r")?;
+    }
+
     let last = session.screen.screen().contents();
-    let exit = session.finish()?;
+    let quit = expected_error.is_empty() && scenario != "signal";
+    let exit = session.finish(quit)?;
     let timeout = exit.is_none();
     let elapsed = start.elapsed().as_micros();
     let after = termios(&slave)?;
@@ -321,11 +512,41 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         evidence.join("termios.txt"),
         format!("{before:?}\n{after:?}\n"),
     )?;
-    let success = ready.is_some()
+    let expected_exit = exit.is_some_and(|status| {
+        if scenario == "signal" {
+            status.signal() == Some(libc::SIGTERM)
+        } else if expected_error.is_empty() {
+            status.success()
+        } else {
+            status.code() == Some(1)
+        }
+    });
+    let diagnostic = expected_error.is_empty()
+        || String::from_utf8_lossy(&fs::read(evidence.join("stderr.bin"))?)
+            .contains(expected_error);
+    if scenario == "pager-scroll" {
+        steps &= fs::metadata(evidence.join("stdout.bin"))?.len() == 0;
+    }
+    let recovered = (anchor.is_empty() || ready.is_some())
         && (action.is_none() || response.is_some())
-        && exit.is_some_and(|status| status.success())
+        && expected_exit
+        && diagnostic
+        && steps
         && restored
-        && cursor;
+        && cursor
+        && !session.screen.screen().alternate_screen();
+    if !timeout {
+        session.control.shutdown(std::net::Shutdown::Write)?;
+        if !session.child.wait()?.success() {
+            return Err(io::Error::other("TTY supervisor failed"));
+        }
+    }
+    let group_gone = !timeout && {
+        // SAFETY: signal 0 checks existence without signalling any process.
+        (unsafe { libc::kill(-(session.child.id() as libc::pid_t), 0) == -1 })
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    };
+    let success = recovered && group_gone;
     let elapsed_field = |value: Option<u128>| value.map(|n| n.to_string()).unwrap_or_default();
     println!(
         "{}\t{}\t{elapsed}\t{}\t{}\t{timeout}\t{restored}\t{}\t{success}\t{cursor}",
@@ -339,12 +560,7 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             .unwrap_or_default(),
         session.transcript.len(),
     );
-    if !timeout {
-        session.control.shutdown(std::net::Shutdown::Write)?;
-        if !session.child.wait()?.success() {
-            return Err(io::Error::other("TTY supervisor failed"));
-        }
-    }
+    fs::write(evidence.join("reaped.txt"), format!("{group_gone}\n"))?;
     Ok(success)
 }
 

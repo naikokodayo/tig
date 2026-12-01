@@ -5,6 +5,7 @@
 - [架构与行为契约](architecture.md)记录终端所有权、NSH 接入及安全边界。
 - [任务与验收门](tasks.md)可按依赖领取，包含可复查的原型实验。
 - [P01 性能基线](p01-baseline.md)记录同机 C 与旧 Rust 的 PTY 运行和复跑方法。
+- [P02 终端原型](p02-prototype.md)记录 Rust 1.97 锁图、终端验收和可复用产物。
 - [上游模块清点](upstream.md)将源文件、头文件、兼容代码、测试及手册映射到任务。
 
 上游基线为 `jonas/tig` 的 `master` 提交 `d0e095978f15f90f273cb3dc7c496d65d290afe6`，建立计划时与只读查询的上游分支头一致。保留 C 实现及原始测试作为可执行差分基准。[上游固定提交](https://github.com/jonas/tig/tree/d0e095978f15f90f273cb3dc7c496d65d290afe6)
