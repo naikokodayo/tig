@@ -1,0 +1,134 @@
+scenario	metric	frozen_c	paired_c	new_nsh	frozen_budget	paired_budget	frozen_decision	paired_decision
+diff	action_sampled_rss_bytes	3866624	3850240	18661376			recorded	recorded
+diff	first_observation_failures	0	0	0	0	0	pass	pass
+diff	first_us	152450	162615	41557	202450	212615	pass	pass
+diff	functional_failures	0	0	0	0	0	pass	pass
+diff	git_total_us	15387	15733	4473			recorded	recorded
+diff	idle_cpu_ppm	0	0	0			recorded	recorded
+diff	idle_sampled_rss_bytes	3866624	3850240	18661376			recorded	recorded
+diff	idle_tty_bytes	0	0	0			recorded	recorded
+diff	peak_rss_bytes	7241728	7241728	18857984	40796160	40796160	pass	pass
+diff	response_us	249	268	1323	16249	16268	pass	pass
+diff	startup_sampled_rss_bytes	3358720	3375104	18415616			recorded	recorded
+history	action_sampled_rss_bytes	3588096	3604480	18415616			recorded	recorded
+history	first_observation_failures	0	0	0	0	0	pass	pass
+history	first_us	120925	108352	47604	170925	158352	pass	pass
+history	functional_failures	0	0	0	0	0	pass	pass
+history	git_total_us	19514	17454	14665			recorded	recorded
+history	idle_cpu_ppm	0	0	0			recorded	recorded
+history	idle_sampled_rss_bytes	3588096	3604480	18415616			recorded	recorded
+history	idle_tty_bytes	0	0	0			recorded	recorded
+history	peak_rss_bytes	5799936	5799936	18595840	39354368	39354368	pass	pass
+history	response_us	298	281	2195	16298	16281	pass	pass
+history	startup_sampled_rss_bytes	3457024	3473408	17596416			recorded	recorded
+large-diff	action_sampled_rss_bytes	3915776	3932160	18989056			recorded	recorded
+large-diff	first_observation_failures	0	0	0	0	0	pass	pass
+large-diff	first_us	159835	163258	42558	209835	213258	pass	pass
+large-diff	functional_failures	0	0	0	0	0	pass	pass
+large-diff	git_total_us	18356	17486	5325			recorded	recorded
+large-diff	idle_cpu_ppm	0	0	0			recorded	recorded
+large-diff	idle_sampled_rss_bytes	3915776	3932160	18989056			recorded	recorded
+large-diff	idle_tty_bytes	0	0	0			recorded	recorded
+large-diff	peak_rss_bytes	7258112	7684096	19169280	40812544	41238528	pass	pass
+large-diff	response_us	243	263	1959	16243	16263	pass	pass
+large-diff	startup_sampled_rss_bytes	3358720	3391488	18595840			recorded	recorded
+large-history	action_sampled_rss_bytes	34242560	34209792	33325056			recorded	recorded
+large-history	first_observation_failures	0	0	0	0	0	pass	pass
+large-history	first_us	555045	524344	45302	693806.25	655430.00	pass	pass
+large-history	functional_failures	0	0	0	0	0	pass	pass
+large-history	git_total_us	968851	947124	579606			recorded	recorded
+large-history	idle_cpu_ppm	0	0	0			recorded	recorded
+large-history	idle_sampled_rss_bytes	34242560	34209792	33325056			recorded	recorded
+large-history	idle_tty_bytes	0	0	0			recorded	recorded
+large-history	peak_rss_bytes	91258880	91242496	61898752	182517760	182484992	pass	pass
+large-history	response_us	284	284	1118	16284	16284	pass	pass
+large-history	startup_sampled_rss_bytes	3457024	3473408	17727488			recorded	recorded
+large-split	action_sampled_rss_bytes	24756224	23527424	29655040			recorded	recorded
+large-split	first_observation_failures	0	0	0	0	0	pass	pass
+large-split	first_us	490350	531439	35986	612937.50	664298.75	pass	pass
+large-split	focus_diff_us	333	486	1937	16333	16486	pass	pass
+large-split	functional_failures	0	0	0	0	0	pass	pass
+large-split	git_total_us	912091	914558	586134			incomplete	incomplete
+large-split	idle_cpu_ppm	636280	654823	617276			recorded	recorded
+large-split	idle_sampled_rss_bytes	34816000	34783232	34619392			recorded	recorded
+large-split	idle_tty_bytes	0	0	572			recorded	recorded
+large-split	peak_rss_bytes	91144192	90931200	61784064	182288384	181862400	pass	pass
+large-split	response_us	24376	23524	24514	40376	39524	pass	pass
+large-split	startup_sampled_rss_bytes	3424256	3473408	17711104			recorded	recorded
+merge	action_sampled_rss_bytes	3457024	3473408	17743872			recorded	recorded
+merge	first_observation_failures	0	0	0	0	0	pass	pass
+merge	first_us	110174	101284	45603	160174	151284	pass	pass
+merge	functional_failures	0	0	0	0	0	pass	pass
+merge	git_total_us	10817	8410	2877			recorded	recorded
+merge	idle_cpu_ppm	0	0	0			recorded	recorded
+merge	idle_sampled_rss_bytes	3457024	3473408	17743872			recorded	recorded
+merge	idle_tty_bytes	0	0	0			recorded	recorded
+merge	peak_rss_bytes	5636096	5636096	17940480	39190528	39190528	pass	pass
+merge	startup_sampled_rss_bytes	3457024	3473408	17711104			recorded	recorded
+pipe	action_sampled_rss_bytes	3211264	3211264	17465344			recorded	recorded
+pipe	first_observation_failures	0	0	0	0	0	pass	pass
+pipe	first_us	75035	83101	20878	125035	133101	pass	pass
+pipe	functional_failures	0	0	0	0	0	pass	pass
+pipe	git_total_us	6034	7354	0			recorded	recorded
+pipe	idle_cpu_ppm	0	0	0			recorded	recorded
+pipe	idle_sampled_rss_bytes	3211264	3211264	17465344			recorded	recorded
+pipe	idle_tty_bytes	0	0	0			recorded	recorded
+pipe	peak_rss_bytes	5062656	5079040	17727488	38617088	38633472	pass	pass
+pipe	recovery_us	24329	12762	20073	40329	28762	pass	pass
+pipe	startup_sampled_rss_bytes	3194880	3211264	17465344			recorded	recorded
+raw	action_sampled_rss_bytes	3473408	3506176	17514496			recorded	recorded
+raw	first_observation_failures	0	0	0	0	0	pass	pass
+raw	first_us	137858	147641	22882	187858	197641	pass	pass
+raw	functional_failures	0	0	0	0	0	pass	pass
+raw	git_total_us	9011	8921	0			recorded	recorded
+raw	idle_cpu_ppm	0	0	0			recorded	recorded
+raw	idle_sampled_rss_bytes	3473408	3506176	17514496			recorded	recorded
+raw	idle_tty_bytes	0	0	0			recorded	recorded
+raw	peak_rss_bytes	5079040	5079040	17743872	38633472	38633472	pass	pass
+raw	recovery_us	18803	17515	17016	34803	33515	pass	pass
+raw	startup_sampled_rss_bytes	3473408	3506176	17514496			recorded	recorded
+resize	action_sampled_rss_bytes	3801088	3833856	19283968			recorded	recorded
+resize	first_observation_failures	0	0	0	0	0	pass	pass
+resize	first_us	120612	113005	39509	170612	163005	pass	pass
+resize	functional_failures	0	0	0	0	0	pass	pass
+resize	git_total_us	31202	17385	14953			recorded	recorded
+resize	idle_cpu_ppm	0	0	0			recorded	recorded
+resize	idle_sampled_rss_bytes	3801088	3833856	19283968			recorded	recorded
+resize	idle_tty_bytes	0	0	0			recorded	recorded
+resize	peak_rss_bytes	5799936	5799936	19464192	39354368	39354368	pass	pass
+resize	response_us	531	557	2770	16531	16557	pass	pass
+resize	startup_sampled_rss_bytes	3457024	3506176	17678336			recorded	recorded
+rev	action_sampled_rss_bytes	3473408	3489792	17514496			recorded	recorded
+rev	first_observation_failures	0	0	0	0	0	pass	pass
+rev	first_us	174045	166590	39967	224045	216590	pass	pass
+rev	functional_failures	0	0	0	0	0	pass	pass
+rev	git_total_us	11589	12155	2985			recorded	recorded
+rev	idle_cpu_ppm	0	0	0			recorded	recorded
+rev	idle_sampled_rss_bytes	3473408	3489792	17514496			recorded	recorded
+rev	idle_tty_bytes	0	0	0			recorded	recorded
+rev	peak_rss_bytes	5636096	5636096	17743872	39190528	39190528	pass	pass
+rev	recovery_us	23208	14063	15126	39208	30063	pass	pass
+rev	startup_sampled_rss_bytes	3473408	3489792	17514496			recorded	recorded
+small	action_sampled_rss_bytes	3719168	3702784	18382848			recorded	recorded
+small	first_observation_failures	0	0	0	0	0	pass	pass
+small	first_us	100641	140762	44852	150641	190762	pass	pass
+small	functional_failures	0	0	0	0	0	pass	pass
+small	git_total_us	14349	15056	6434			recorded	recorded
+small	idle_cpu_ppm	0	0	0			recorded	recorded
+small	idle_sampled_rss_bytes	3719168	3702784	18382848			recorded	recorded
+small	idle_tty_bytes	0	0	0			recorded	recorded
+small	peak_rss_bytes	5898240	5898240	18612224	39452672	39452672	pass	pass
+small	response_us	22816	22759	23253	38816	38759	pass	pass
+small	startup_sampled_rss_bytes	3440640	3457024	17596416			recorded	recorded
+split	action_sampled_rss_bytes	4325376	4341760	19742720			recorded	recorded
+split	first_observation_failures	0	0	0	0	0	pass	pass
+split	first_us	107009	118771	37061	157009	168771	pass	pass
+split	focus_diff_us	636	721	16531	16636	16721	pass	pass
+split	functional_failures	0	0	0	0	0	pass	pass
+split	git_total_us	23284	23674	17563			recorded	recorded
+split	idle_cpu_ppm	0	0	0			recorded	recorded
+split	idle_sampled_rss_bytes	4325376	4341760	19742720			recorded	recorded
+split	idle_tty_bytes	0	0	0			recorded	recorded
+split	peak_rss_bytes	7208960	7208960	19906560	40763392	40763392	pass	pass
+split	response_us	23985	24795	26138	39985	40795	pass	pass
+split	startup_sampled_rss_bytes	3473408	3489792	17661952			recorded	recorded
