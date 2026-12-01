@@ -266,8 +266,10 @@ pub(super) fn run(binary: &Path, evidence: &Path) -> io::Result<()> {
     cross.send(b"e")?;
     cross.resumed(before)?;
     cross.verify_argv(&repo, &[name.as_bytes()])?;
-    while cross.session.read(30)? {}
-    cross.send(b":5\ru")?;
+    // The script entry waits for the status reread launched on editor return.
+    let stage_script = evidence.join("cross-stage.script");
+    fs::write(&stage_script, b":5\n:status-update\n")?;
+    cross.send(format!(":script {}\r", stage_script.display()).as_bytes())?;
     assert!(
         cross
             .session

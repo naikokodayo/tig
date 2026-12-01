@@ -254,7 +254,14 @@ impl Browser {
                 if self.help.is_some() {
                     self.close_help();
                 }
-                self.show_stage(true)?;
+                if self.panes[self.focus]
+                    .as_ref()
+                    .is_some_and(|pane| pane.local_selection().is_some())
+                {
+                    self.open_local_change(true)?;
+                } else {
+                    self.show_stage(true)?;
+                }
                 return Ok(false);
             }
             b"view-close" | b"view-close-no-quit" => KeyCode::Char('q'),
@@ -267,6 +274,9 @@ impl Browser {
                 }
                 if self.panes[self.focus].as_ref().unwrap().format == Format::Blame {
                     self.enter_path()?;
+                    return Ok(false);
+                }
+                if self.show_conflict_diff()? {
                     return Ok(false);
                 }
                 if self.focus == 0 {
@@ -321,6 +331,31 @@ impl Browser {
                     ) =>
             {
                 self.stage_write_request(name, area)?;
+                return Ok(false);
+            }
+            b"scroll-line-down" | b"scroll-line-up"
+                if matches!(
+                    self.panes[self.focus].as_ref().unwrap().format,
+                    Format::Diff | Format::Log
+                ) =>
+            {
+                let height = usize::from(self.areas(area)[self.focus].height.saturating_sub(2));
+                let pane = self.panes[self.focus].as_mut().unwrap();
+                let next = if name == b"scroll-line-down" {
+                    if pane.top + height >= pane.rows.len() {
+                        return Ok(false);
+                    }
+                    pane.top += 1;
+                    pane.position + 1
+                } else {
+                    if pane.top == 0 {
+                        return Ok(false);
+                    }
+                    pane.top -= 1;
+                    pane.position.saturating_sub(1)
+                };
+                pane.top_segment = 0;
+                self.select(next, area)?;
                 return Ok(false);
             }
             b"refresh" => KeyCode::Char('R'),
@@ -516,6 +551,8 @@ impl Browser {
                             None if matches!(
                                 option.as_slice(),
                                 b"file-filter"
+                                    | b"show-changes"
+                                    | b"show-untracked"
                                     | b"status-show-untracked-files"
                                     | b"status-show-untracked-dirs"
                             ) =>
@@ -622,6 +659,10 @@ impl Browser {
             && (matches!(
                 option,
                 b"commit-order"
+                    | b"file-filter"
+                    | b"show-changes"
+                    | b"show-untracked"
+                    | b"refresh-mode"
                     | b"mailmap"
                     | b"main-options"
                     | b"log-options"
@@ -987,6 +1028,7 @@ impl Browser {
         if pager {
             command.stdin(Stdio::null());
             let mut pane = PaneState::new("pager", Format::Text, Source::Input);
+            pane.external_pager = true;
             pane.command = Some(self.start(command)?);
             self.command_title = Some(
                 expanded
@@ -1160,8 +1202,21 @@ impl Browser {
                     }
                 } else if pane.label == "refs" && position != 0 {
                     title.push_str(&format!(" - {label} {position} of {}", total - 1));
-                } else if total > 0 && pane.label != "refs" && pane.status_data.is_none() {
-                    title.push_str(&format!(" - {label} {} of {total}", position + 1));
+                } else if total > 0
+                    && pane.label != "refs"
+                    && pane.status_data.is_none()
+                    && pane.local_selection().is_none()
+                {
+                    let local_before = |row| {
+                        pane.local_changes
+                            .as_ref()
+                            .map_or(0, |local| local.count_before(row))
+                    };
+                    title.push_str(&format!(
+                        " - {label} {} of {}",
+                        position + 1 - local_before(position),
+                        total - local_before(total)
+                    ));
                 }
                 let percent = (top + height).min(total) * 100 / total.max(1);
                 let percent = format!(" {percent}%");

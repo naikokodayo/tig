@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Keymap order, request descriptions and toggle labels come from Tig by Jonas Fonseca.
 use super::*;
-use crate::config::Binding;
+use crate::config::{
+    builtin::{REQUEST_GROUPS, TOGGLE_MENU, VIEWS},
+    Binding,
+};
 use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 use std::collections::BTreeSet;
-
-const REQUESTS: &str = include_str!("../../../include/tig/request.h");
-const VIEWS: &str = include_str!("../../../include/tig/tig.h");
-const TOGGLES: &str = include_str!("../../tig.c");
 
 struct Entry {
     keys: String,
@@ -18,59 +17,33 @@ struct Entry {
 type Group = (&'static str, Vec<Entry>);
 
 fn views() -> impl Iterator<Item = &'static str> {
-    VIEWS
-        .split_once("#define VIEW_INFO(_)")
-        .unwrap()
-        .1
-        .lines()
-        .skip(1)
-        .map_while(|line| line.trim().strip_prefix("_("))
-        .filter_map(|line| Some(line.split_once(',')?.1.split_once(')')?.0.trim()))
+    VIEWS.iter().copied()
 }
 
 fn requests() -> Vec<(&'static str, String, String)> {
-    let mut group = "";
-    let mut requests = Vec::new();
-    for line in REQUESTS.lines().map(str::trim) {
-        if let Some(text) = line.strip_prefix("REQ_GROUP(\"") {
-            group = text.split('"').next().unwrap();
-        } else if line.starts_with("VIEW_INFO(VIEW_REQ)") {
-            requests.extend(
-                views().map(|view| (group, format!("view-{view}"), format!("Show {view} view"))),
-            );
-        } else if let Some(entry) = line.strip_prefix("REQ_(") {
-            let (name, text) = entry.split_once(',').unwrap();
-            if name != "NONE" {
-                let description = text.split('"').nth(1).unwrap();
-                requests.push((
-                    group,
-                    name.to_ascii_lowercase().replace('_', "-"),
-                    description.into(),
-                ));
-            }
-        }
-    }
-    requests
+    views()
+        .map(|view| {
+            (
+                "View switching",
+                format!("view-{view}"),
+                format!("Show {view} view"),
+            )
+        })
+        .chain(REQUEST_GROUPS.iter().flat_map(|&(group, requests)| {
+            requests
+                .iter()
+                .map(move |&(name, description)| (group, name.into(), description.into()))
+        }))
+        .collect()
 }
 
 fn toggle_entries() -> Vec<Entry> {
-    TOGGLES
-        .split_once("#define TOGGLE_MENU_INFO(_)")
-        .unwrap()
-        .1
-        .lines()
-        .skip(1)
-        .map_while(|line| line.trim().strip_prefix("_('"))
-        .filter_map(|line| {
-            let (key, entry) = line.split_once("',")?;
-            let mut quoted = entry.split('"');
-            let description = quoted.nth(1)?;
-            let action = quoted.nth(1)?;
-            Some(Entry {
-                keys: key.into(),
-                action: action.into(),
-                description: description.into(),
-            })
+    TOGGLE_MENU
+        .iter()
+        .map(|&(key, description, action)| Entry {
+            keys: key.into(),
+            action: action.into(),
+            description: description.into(),
         })
         .collect()
 }

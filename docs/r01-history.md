@@ -55,3 +55,11 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 - 主历史的 `commit-order-edge-case` 2/2、`escape-control-characters` 1/1、`graph-argument` 4/4、`no-merges` 1/1、`submodule` 2/2、`vertical-lines` 3/3。修复了显式列省略、精简 raw 管道、从 pager 打开历史、首父拓扑及窄分栏字体单元。
 - `boundary` 与 `merge` 各 0/1，差异剩合成未暂存行，`--merge` 的 Git 边界记录现已匹配 C。 `all-arg` 4/5，引用随外部删除后的自动刷新仍有差异。 `branch-var` 2/3，外部命令仍取仓库当前分支。 `mailmap` 1/2，diff 缺 `git describe` 附注。 `no-matching-commmits` 1/2，Rust 保留未知修订的 Git 诊断。 `filter-args` 生成的屏幕与 C 按原空白比较规则一致，脚本因缺少 `TIG_TRACE` 文件在其断言前终止。
 - 此前 36 条原断言仍全通过，comment/search 的 9 份屏幕逐字节一致。Rust 29 条单测通过，C/Rust 各 23 条图断言通过，ASan 专属脚本由原框架跳过。小仓库、Git 完成前绘制首条及十万提交完整尾跳 smoke 通过。正式性能与发布门未在此轮运行。
+
+## 主历史状态行与宽度合并复验
+
+以 `572c79e5afc795d4f48953fbc21df8063738d9c4` 和 `49a7a9627f36296c58b2bff0c270071cfb67f373` 为双父。历史列继续按配置和窗格宽度绘制，合成状态行单独贡献日期、作者和提交者宽度。合并保留状态请求、定时刷新、W02 请求路由和 Rust 内置配置数据。
+
+- Rust 1.97 arm64 离线锁定 release 构建通过，30 条生产单测通过。真实 PTY 中，两侧冻结 `tigrc/width` 54/54、`tigrc/truncation` 14/14。8 份主历史宽度屏幕逐字节相同。七项状态脚本两侧均通过 33/33。此前 36 条断言和 5 条引用回归均通过，comment/search 九份屏幕与固定 C 逐字节相同，原图断言 23/23。
+- 剩余六项重测为 `main/all-arg` 5/5、`main/branch-var` 2/3、`main/boundary` 1/1、`main/mailmap` 1/2、`main/merge` 1/1、`main/no-matching-commmits` 1/2。固定 C 全部通过。合成未暂存行和 Git 边界同时匹配。剩余差异是外部命令的选中分支、diff 的 describe 附注和未知修订的 stderr。
+- 真实 PTY 验证首条在 Git 退出前绘制、十万提交完整尾跳、定时刷新、进程回收及终端恢复。原始记录位于 `/tmp/tig-r01-unified.7ERdX5Oj`。arm64 `tig` SHA-256 为 `6d446eef46e97b8892e2228f78425132f3714574f6408fbe8b42e3beacde9392`。ASan 专属图脚本由原框架跳过，本轮为功能复验。

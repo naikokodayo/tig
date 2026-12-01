@@ -386,6 +386,7 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             "M unstaged.txt",
             None,
         ),
+        "main-refresh" => (&["unstaged.txt"], None, "Unstaged changes", None),
         "small" => (
             &[],
             None,
@@ -516,6 +517,16 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             .env("TIGRC_USER", "")
             .env_remove("TIG_SCRIPT");
     }
+    if scenario == "main-refresh" {
+        let tigrc = evidence.canonicalize()?.join("tigrc");
+        fs::write(
+            &tigrc,
+            "set refresh-mode = periodic\nset refresh-interval = 1\n",
+        )?;
+        cmd.env("TIGRC_USER", tigrc)
+            .env("TIGRC_SYSTEM", "")
+            .env_remove("TIG_SCRIPT");
+    }
     if scenario.starts_with("r04-") {
         cmd.env(
             "GIT_TRACE2_EVENT",
@@ -637,6 +648,8 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
                 })?
                 .is_some();
         }
+    } else if scenario == "main-refresh" && ready.is_some() {
+        steps = status::main_refresh(&mut session, repo, evidence)?;
     } else if scenario == "r04-cross" {
         steps = ready.is_some() && r04::cross(&mut session, evidence)?;
     } else if scenario == "r04-refresh" {
@@ -1182,7 +1195,9 @@ fn main() -> io::Result<()> {
         if option == "--c03" {
             return c03::run(Path::new(binary), Path::new(evidence));
         }
-        if option == "--w01" {
+        if let Some(scenario @ ("w01" | "main-refresh")) =
+            option.to_str().and_then(|option| option.strip_prefix("--"))
+        {
             let binary = Path::new(binary).canonicalize()?;
             let root = Path::new(evidence);
             fs::create_dir(root)?;
@@ -1205,8 +1220,12 @@ fn main() -> io::Result<()> {
             std::env::set_var("HOME", home);
             std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
             fs::create_dir(root.join("pty"))?;
-            status::write_fixture(&repo)?;
-            if !measure(&binary, &repo, &root.join("pty"), "w01")? {
+            if scenario == "w01" {
+                status::write_fixture(&repo)?;
+            } else {
+                status::fixture(&repo)?;
+            }
+            if !measure(&binary, &repo, &root.join("pty"), scenario)? {
                 std::process::exit(1);
             }
             return Ok(());
@@ -1228,9 +1247,9 @@ fn main() -> io::Result<()> {
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;
-    if scenario == "w01" {
+    if matches!(scenario.to_str(), Some("w01" | "main-refresh")) {
         return Err(io::Error::other(
-            "Use --w01 to create an isolated write fixture",
+            "Use the scenario flag to create an isolated write fixture",
         ));
     }
     let repo = PathBuf::from(repo).canonicalize()?;
