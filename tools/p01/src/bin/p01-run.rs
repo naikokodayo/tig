@@ -9,17 +9,24 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 
+#[path = "../../../p03/gate.rs"]
+mod gate;
+#[path = "../../../p02/check.rs"]
+mod p02;
+#[path = "../../../p03/run.rs"]
+mod p03;
 #[path = "../summary.rs"]
 mod summary;
 
 const UPSTREAM: &str = "d0e095978f15f90f273cb3dc7c496d65d290afe6";
 const LEGACY: &str = "4508bc0f8ea07ba7c6a38277774589f17bb90c87";
+const TIGRC: &str = "set refresh-mode = manual\nset show-changes = no\nbind main Z move-last-line\nbind diff Z move-last-line\n";
 const DRIVER: &str = "driver/release/tig-pty-baseline";
 const REPOS: [&str; 3] = ["small", "merge", "large"];
 const SCENARIOS: [&str; 8] = [
     "small", "merge", "history", "diff", "pipe", "raw", "rev", "resize",
 ];
-const HEADER: &str = "round\tscenario\timplementation\tfirst_us\tresponse_us\ttotal_us\texit\tsignal\tkilled\ttermios_restored\ttty_bytes\tpassed\tcursor_visible\tdriver_exit";
+const SAMPLE_FIELDS: &str = "first_us\tresponse_us\ttotal_us\texit\tsignal\tkilled\ttermios_restored\ttty_bytes\tpassed\tcursor_visible\tdriver_exit";
 
 struct Run {
     root: PathBuf,
@@ -98,6 +105,17 @@ impl Run {
         File::create(self.root.join(path))
     }
 
+    fn log_environment(&self, log: &mut File) -> io::Result<()> {
+        let mut vars = self.environment.clone();
+        vars.sort_by_key(|(key, _)| *key);
+        for (key, value) in vars {
+            write!(log, "{key}=")?;
+            log.write_all(value.as_bytes())?;
+            writeln!(log)?;
+        }
+        Ok(())
+    }
+
     fn fixed_head(&self, dir: &str, expected: &str) -> Result<()> {
         let head = self.output(dir, "git", &["rev-parse", "HEAD"])?;
         if head.strip_suffix(b"\n") != Some(expected.as_bytes()) {
@@ -114,7 +132,7 @@ impl Run {
         prototype: Option<&Path>,
     ) -> Result<()> {
         let package = source.join("tools/p01");
-        fs::write(self.root.join("tigrc"), "set refresh-mode = manual\nset show-changes = no\nbind main Z move-last-line\nbind diff Z move-last-line\n")?;
+        fs::write(self.root.join("tigrc"), TIGRC)?;
         let mut log = self.log_file("environment.txt")?;
         for (tool, args) in [
             ("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"][..]),
@@ -142,13 +160,7 @@ impl Run {
                 writeln!(log, "{error:?}")?;
             }
         }
-        let mut vars = self.environment.clone();
-        vars.sort_by_key(|(key, _)| *key);
-        for (key, value) in vars {
-            write!(log, "{key}=")?;
-            log.write_all(value.as_bytes())?;
-            writeln!(log)?;
-        }
+        self.log_environment(&mut log)?;
         let head = self.output(
             "",
             "git",
@@ -271,12 +283,13 @@ impl Run {
                 &[OsStr::new("-a"), OsStr::new("256"), path.as_os_str()],
             )?;
         }
-        self.fixtures()?;
+        self.fixtures("fixtures.log")?;
+        self.fixture_hashes()?;
         self.samples(rounds, prototype)
     }
 
-    fn fixtures(&self) -> Result<()> {
-        let mut log = self.log_file("fixtures.log")?;
+    fn fixtures(&self, logfile: &str) -> Result<()> {
+        let mut log = self.log_file(logfile)?;
         let mut git = |args: &[&str]| {
             let mut command = self.command("", "git", args);
             for role in ["AUTHOR", "COMMITTER"] {
@@ -352,6 +365,10 @@ impl Run {
         git(&["-C", "large", "add", "long.txt"])?;
         git(&["-C", "large", "commit", "-qm", "p01-history-0256"])?;
 
+        Ok(())
+    }
+
+    fn fixture_hashes(&self) -> Result<()> {
         let mut evidence = self.log_file("fixtures.txt")?;
         for repo in REPOS {
             write!(evidence, "{repo}\t")?;
@@ -381,7 +398,7 @@ impl Run {
     fn samples(&self, rounds: u64, prototype: Option<&Path>) -> Result<()> {
         fs::create_dir(self.root.join("samples"))?;
         let mut samples = self.log_file("samples.tsv")?;
-        writeln!(samples, "{HEADER}")?;
+        writeln!(samples, "round\tscenario\timplementation\t{SAMPLE_FIELDS}")?;
         let mut bins = vec![
             ("c", self.root.join("c/src/tig")),
             ("rust", self.root.join("rust/target/release/tig")),
@@ -398,23 +415,8 @@ impl Run {
                 });
                 for (implementation, binary) in &bins {
                     let sample = format!("samples/{round}-{scenario}-{implementation}");
-                    let row_file = format!("{sample}.tsv");
-                    let status = self
-                        .command(
-                            "",
-                            self.root.join(DRIVER),
-                            &[
-                                binary.as_os_str(),
-                                repo.as_os_str(),
-                                OsStr::new(&sample),
-                                OsStr::new(scenario),
-                            ],
-                        )
-                        .stdout(self.log_file(&row_file)?)
-                        .stderr(self.log_file(&format!("{sample}.driver-stderr"))?)
-                        .status();
-                    let status =
-                        driver_exit(status, &self.root.join(format!("{sample}.driver-stderr")))?;
+                    let (row, status) =
+                        self.sample(Path::new(DRIVER), binary, &repo, &sample, scenario)?;
                     if status > 1
                         || !self
                             .root
@@ -425,7 +427,6 @@ impl Run {
                     {
                         eprintln!("{sample} 的 PTY 记录缺失或驱动异常");
                     }
-                    let row = fs::read_to_string(self.root.join(row_file))?;
                     write_sample(&mut samples, round, scenario, implementation, &row, status)?;
                 }
             }
@@ -434,6 +435,38 @@ impl Run {
             &self.root.join("samples.tsv"),
             self.log_file("summary.tsv")?,
         )?;
+        self.sample_hashes()
+    }
+
+    fn sample(
+        &self,
+        driver: &Path,
+        binary: &Path,
+        repo: &Path,
+        sample: &str,
+        scenario: &str,
+    ) -> Result<(String, i32)> {
+        let stderr = format!("{sample}.driver-stderr");
+        let row = format!("{sample}.tsv");
+        let status = self
+            .command(
+                "",
+                self.root.join(driver),
+                &[
+                    binary.as_os_str(),
+                    repo.as_os_str(),
+                    OsStr::new(sample),
+                    OsStr::new(scenario),
+                ],
+            )
+            .stdout(self.log_file(&row)?)
+            .stderr(self.log_file(&stderr)?)
+            .status();
+        let status = driver_exit(status, &self.root.join(stderr), driver)?;
+        Ok((fs::read_to_string(self.root.join(row))?, status))
+    }
+
+    fn sample_hashes(&self) -> Result<()> {
         let mut files = Vec::new();
         collect_files(&self.root, Path::new("samples"), &mut files)?;
         files.sort_unstable_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
@@ -469,11 +502,15 @@ fn run_logged(log: &mut File, command: &mut Command) -> Result<()> {
     checked(&command.get_program().to_string_lossy(), status)
 }
 
-fn driver_exit(status: io::Result<process::ExitStatus>, stderr: &Path) -> io::Result<i32> {
+fn driver_exit(
+    status: io::Result<process::ExitStatus>,
+    stderr: &Path,
+    driver: &Path,
+) -> io::Result<i32> {
     match status {
         Ok(status) => Ok(status_code(status)),
         Err(error) => {
-            fs::write(stderr, format!("{DRIVER}: {error}\n"))?;
+            fs::write(stderr, format!("{}: {error}\n", driver.display()))?;
             Ok(if error.kind() == io::ErrorKind::NotFound {
                 127
             } else {
@@ -491,16 +528,20 @@ fn write_sample(
     row: &str,
     status: i32,
 ) -> io::Result<()> {
+    writeln!(
+        out,
+        "{round}\t{scenario}\t{implementation}\t{}\t{status}",
+        sample_fields(row)
+    )
+}
+
+fn sample_fields(row: &str) -> &str {
     let row = row.trim_end_matches('\n');
-    let row = if row.is_empty() {
+    if row.is_empty() {
         "\t\t\t\t\t\t\t\tfalse\t"
     } else {
         row
-    };
-    writeln!(
-        out,
-        "{round}\t{scenario}\t{implementation}\t{row}\t{status}"
-    )
+    }
 }
 
 fn collect_files(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -537,20 +578,31 @@ fn executable(path: &Path) -> bool {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: p01-run NEW-RUN-DIR [WARM-REPETITIONS] [PROTOTYPE-BINARY]\n       p01-run --summary SAMPLES.tsv");
+    eprintln!("usage: p01-run NEW-RUN-DIR [WARM-REPETITIONS] [PROTOTYPE-BINARY]\n       p01-run --summary SAMPLES.tsv\n       p01-run --p02-check NEW-RUN-DIR\n       p01-run --p03-run NEW-RUN-DIR C-BINARY LEGACY-BINARY NSH-BINARY\n       p01-run --p03-gate SUMMARY.tsv");
     process::exit(2);
 }
 
 fn main() {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let result = if let [mode, path] = args.as_slice() {
-        if mode == "--summary" {
+    let result = match args.as_slice() {
+        [mode, path] if mode == "--summary" => {
             summarize(Path::new(path), io::stdout().lock()).map_err(Error::from)
-        } else {
-            run(&args)
         }
-    } else {
-        run(&args)
+        [mode, path] if mode == "--p03-gate" => {
+            gate::write(Path::new(path), io::stdout().lock()).map_err(Error::from)
+        }
+        [mode, path] if mode == "--p02-check" => p02::check(Path::new(path)),
+        [mode, path, c, legacy, nsh] if mode == "--p03-run" => {
+            p03::run(Path::new(path), [c, legacy, nsh].map(Path::new))
+        }
+        [mode, ..]
+            if ["--summary", "--p02-check", "--p03-run", "--p03-gate"]
+                .iter()
+                .any(|flag| mode == *flag) =>
+        {
+            usage()
+        }
+        _ => run(&args),
     };
     match result {
         Ok(()) => {}
@@ -597,18 +649,30 @@ fn run(args: &[OsString]) -> Result<()> {
         }
         path
     });
+    create_run(Path::new(&args[0]))?.measure(&source()?, rounds, rounds_text, prototype.as_deref())
+}
+
+fn source() -> io::Result<PathBuf> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+}
+
+fn arm64_only() {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        usage();
+    }
+}
+
+fn create_run(root: &Path) -> io::Result<Run> {
     #[cfg(target_os = "macos")]
     unsafe {
         libc::umask(0o022);
     }
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()?;
-    let root = Path::new(&args[0]);
     fs::create_dir(root)?;
     let root = root.canonicalize()?;
     fs::create_dir(root.join("home"))?;
-    Run::new(root).measure(&source, rounds, rounds_text, prototype.as_deref())
+    Ok(Run::new(root))
 }
 
 #[cfg(test)]
@@ -619,8 +683,12 @@ mod tests {
     fn sample_keeps_driver_status_and_pads_missing_output() {
         let mut out = Vec::new();
         for code in [0, 1, 2, 127] {
-            let status =
-                driver_exit(Ok(process::ExitStatus::from_raw(code << 8)), Path::new("")).unwrap();
+            let status = driver_exit(
+                Ok(process::ExitStatus::from_raw(code << 8)),
+                Path::new(""),
+                Path::new(DRIVER),
+            )
+            .unwrap();
             write_sample(&mut out, 1, "small", "c", "\n", status).unwrap();
         }
         let output = String::from_utf8(out).unwrap();

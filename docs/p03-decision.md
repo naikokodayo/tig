@@ -27,15 +27,19 @@
 
 ```sh
 run=/tmp/tig-p03-arm64
-/bin/sh tools/p03/run.sh "$run" \
+cargo build --locked --release --manifest-path tools/p01/Cargo.toml --target-dir /tmp/tig-validation-build
+runner=/tmp/tig-validation-build/release/p01-run
+"$runner" --p03-run "$run" \
   /tmp/tig-p01-arm64-30/c/src/tig \
   /tmp/tig-p01-arm64-30/rust/target/release/tig \
   /tmp/tig-p02-arm64/build/aarch64-apple-darwin/release/tig-nsh-prototype
 rustc -D warnings -O tools/p03/summary.rs -o "$run/summary"
 "$run/summary" --timebase > "$run/mach-timebase.tsv"
 "$run/summary" "$run" > "$run/summary.tsv"
-LC_ALL=C awk -f tools/p03/gate.awk "$run/summary.tsv" > "$run/gate.tsv"
+"$runner" --p03-gate "$run/summary.tsv" > "$run/gate.tsv"
 ```
+
+历史采集和统计入口保留在冻结提交 `7fb6e9b5`。在该提交的工作树可运行 `/bin/sh tools/p03/run.sh`、`rustc -D warnings -O tools/p03/summary.rs` 和 `LC_ALL=C awk -f tools/p03/gate.awk`。
 
 - 串行运行。同一场景的三方顺序按轮次循环为 C、旧 Rust、NSH，旧 Rust、NSH、C，NSH、C、旧 Rust。每场景每实现先保留第 0 轮，再计入 30 轮暖样本。OS 缓存未清空，构建、复制、夹具校验和早先场景都可能加热缓存。第 0 轮只能解释为当次实验中该场景的首次观测。
 - 使用 P01 Rust PTY 驱动，24×100、`TERM=xterm-256color`、`LC_ALL=en_US.UTF-8`、UTC、隔离 HOME 和 Git 配置。resize 增至 40×100。固定 tigrc 关闭自动刷新和工作区状态检查，配置 `Z` 跳末行，打开分栏时焦点保留在主栏。NSH 在原型中实现同样的焦点与末行动作。每个等待阶段限时 5 秒。此超时用于区分等待失败，采用门的预算保持原值。
@@ -43,3 +47,27 @@ LC_ALL=C awk -f tools/p03/gate.awk "$run/summary.tsv" > "$run/gate.tsv"
 - 首屏从启动 PTY 监督进程计到第一个可见锚点。历史跳转等完整提交数出现后发送 `Z`，用最早提交的主题判定到达。全屏 diff 同样等完整行数后跳末尾并验证最后一条长 diff 新增行。分栏记录 Enter 到出现 diff，再等待 150 ms 让视图加载后依次发送 Tab、Z，以另一栏出现 diff 尾行为动作完成证据。这一项统计两键的合计响应，分栏打开和切换分别判定。管道输入 EOF 后由 PTY 发送退出键，计时至退出状态和终端属性可读，检查退出、termios、光标、alternate screen 和进程组回收。
 - 驱动用 Darwin `wait4` 记录被测进程及已回收后代中最高的单进程峰值 RSS，以 `proc_pidinfo` 记录首屏前、动作至稳定和空闲窗口内的 RSS 采样峰值。完成动作后等待 150 ms，随后在约 250 ms 空闲窗口内记录被测进程 CPU 和 PTY 字节。CPU 以单核利用率 ppm 表示。分阶段 RSS 和空闲 CPU 来自被测进程本身。CPU 原值为 Mach 时钟计数，按同机保存的 timebase 换算为纳秒。Git Trace2 记录每次 Git 调用的命令、会话 ID 和进程内耗时，摘要累加退出事件的耗时。这个和可能包含并行子进程的重叠区间，也省略 exec 之前的启动成本。 [XNU 资源采样实现](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/bsd_kern.c#L1015-L1063) · [XNU 峰值 RSS 汇总](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c#L1749-L1762)
 - `samples.tsv` 保留各阶段延迟、TTY 字节、恢复及结果，`resources.tsv` 补充资源、Git 计时、焦点动作、退出恢复计时及 Trace2 起止计数。原始 PTY 字节、解码画面、Git Trace2、进程诊断和资源原值按样本保留。无对应阶段或无有效测量的字段留空。p50/p95 用 nearest-rank，只汇总通过全部场景断言的样本，独立保留失败率。
+
+### Rust 编排等价性验证
+
+在独立工作树的 Apple Silicon macOS 上重算冻结的 1,116 条样本。`resources.tsv` 和 `summary.tsv` 逐字节一致。按行排序后，验收门的 133 条结果逐字节一致。仍只有 NSH 大历史与大历史分栏的首屏超预算。Rust 按精确阈值判定，保留 AWK 的显示精度。采集摘要拒绝重复的轮次、场景、实现键，驱动退出非零的样本仍计入失败数。资源样本缺测会使对应验收项为 `incomplete`。
+
+使用冻结的三个二进制运行 `TIG_P03_ROUNDS=1 "$runner" --p03-run ...`。第 0 和第 1 轮的 72 个键及顺序与冻结记录一致，C、旧 Rust、NSH 分别通过 24、14、24 项。旧 Rust 的两种分栏和三种管道场景复现失败。三方二进制、tigrc、四个仓库的 HEAD、父列表与归档哈希及 `raw.in` 与冻结记录一致。该短跑用于验证采集入口。正式 30 轮的采用门仍使用冻结归档。
+
+在上面编译的 `runner` 可用时，从工作树根目录复核冻结归档。
+
+```sh
+evidence=docs/evidence/p03-arm64
+scratch=$(mktemp -d)
+(cd "$evidence" && shasum -a 256 -c SHA256SUMS)
+tar xzf "$evidence/run.tar.gz" -C "$scratch"
+mv "$scratch/resources.tsv" "$scratch/resources-frozen.tsv"
+rustc -D warnings -O tools/p03/summary.rs -o "$scratch/summary"
+"$scratch/summary" "$scratch" > "$scratch/summary.tsv"
+cmp "$scratch/resources-frozen.tsv" "$scratch/resources.tsv"
+cmp "$evidence/summary.tsv" "$scratch/summary.tsv"
+"$runner" --p03-gate "$scratch/summary.tsv" > "$scratch/gate.tsv"
+LC_ALL=C sort "$evidence/gate.tsv" > "$scratch/gate-frozen.sorted"
+LC_ALL=C sort "$scratch/gate.tsv" > "$scratch/gate.sorted"
+cmp "$scratch/gate-frozen.sorted" "$scratch/gate.sorted"
+```

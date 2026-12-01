@@ -28,19 +28,25 @@ fn rate(failed: usize, count: usize) -> String {
     if failed == 0 || failed == count {
         return value.to_string();
     }
+    awk_fraction(value)
+}
+
+pub fn awk_fraction(value: f64) -> String {
     let scientific = format!("{value:.5e}");
     let (mantissa, exponent) = scientific.split_once('e').unwrap();
     let exponent: i32 = exponent.parse().unwrap();
-    if exponent < -4 {
+    if !(-4..6).contains(&exponent) {
         return format!(
             "{}e{exponent:+03}",
             mantissa.trim_end_matches('0').trim_end_matches('.')
         );
     }
-    format!("{value:.precision$}", precision = (5 - exponent) as usize)
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
+    let fixed = format!("{value:.precision$}", precision = (5 - exponent) as usize);
+    if fixed.contains('.') {
+        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        fixed
+    }
 }
 
 pub fn write(input: &str, mut out: impl Write) -> io::Result<()> {

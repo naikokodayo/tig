@@ -10,10 +10,15 @@ Darwin 上 `poll` 和 `kqueue` 无法监听 `/dev/tty` 别名。宿主通过 lib
 
 ```sh
 rustup toolchain install 1.97.0 --profile minimal
-/bin/sh tools/p02/check.sh /tmp/tig-p02-arm64
+cargo run --locked --release --manifest-path tools/p01/Cargo.toml --bin p01-run -- \
+  --p02-check /tmp/tig-p02-arm64
 ```
 
-执行目录必须新建。脚本用 rustup 的标准 Cargo、Rust 1.97.0 和锁定图构建 release，打印原型绝对路径。Git 夹具使用独立 HOME、固定的 locale 与 `TERM`，并禁用用户及系统 Git 配置。脚本复用 P01 夹具和 PTY 驱动，保存源码、产物和样本的 SHA-256，以及环境、构建、依赖特性、stdout/stderr、PTY 原始字节、解码画面和 termios。
+执行目录必须新建。Rust 检查入口用 rustup 的标准 Cargo、Rust 1.97.0 和锁定图构建 release，打印原型绝对路径。Git 夹具使用独立 HOME、固定的 locale 与 `TERM`，并禁用用户及系统 Git 配置。检查入口复用 P01 夹具和 PTY 驱动，保存源码、产物和样本的 SHA-256，以及环境、构建、依赖特性、stdout/stderr、PTY 原始字节、解码画面和 termios。
+
+冻结提交 `7fb6e9b5` 的工作树仍可用 `/bin/sh tools/p02/check.sh NEW-RUN-DIR` 执行历史流程。
+
+Rust 入口在独立工作树复跑通过 15/15 项。各场景的退出码、信号、终端恢复、光标和驱动状态与冻结结果一致。夹具证据逐字节一致，依赖包和特性树只在原型根包的工作树路径上有差异。重建原型的 SHA-256 为 `5b66d322f7dc47c58f268c176e3985f8a913821e5bf16c96157c718a0d854b69`。P03 入口烟测使用冻结的原型二进制。
 
 在较大的本地仓库中可从真实终端直接调用同一个二进制。若以后需要保留产物，请把运行目录放在持久位置。
 

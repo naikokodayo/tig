@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use std::{collections::BTreeMap, convert::TryFrom, fs, io, path::Path, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    convert::TryFrom,
+    fs, io,
+    path::Path,
+    str::FromStr,
+};
 
 #[repr(C)]
 struct Timebase {
@@ -105,13 +111,49 @@ fn main() -> io::Result<()> {
         "round\tscenario\timplementation\t{}\tgit_starts\tgit_exits\n",
         METRICS[2..11].join("\t")
     );
-    for row in raw.lines().skip(1) {
+    let mut rows = raw.lines();
+    if rows.next()
+        != Some(concat!(
+            "round\tscenario\timplementation\tfirst_us\tresponse_us\ttotal_us\texit\tsignal",
+            "\tkilled\ttermios_restored\ttty_bytes\tpassed\tcursor_visible\tdriver_exit",
+        ))
+    {
+        return Err(io::Error::other("invalid samples.tsv header"));
+    }
+    let mut keys = BTreeSet::new();
+    for row in rows {
         let fields: Vec<_> = row.split('\t').collect();
-        let [round, scenario, implementation, first, response, _, _, _, _, _, tty, passed, _, _] =
+        let [round, scenario, implementation, first, response, _, _, _, _, _, tty, passed, _, driver_exit] =
             fields.as_slice()
         else {
             return Err(io::Error::other(format!("malformed row: {row}")));
         };
+        let parsed_round = round.parse::<u64>().map_err(io::Error::other)?;
+        if parsed_round.to_string() != *round
+            || ![
+                "small",
+                "merge",
+                "history",
+                "split",
+                "diff",
+                "large-history",
+                "large-split",
+                "large-diff",
+                "pipe",
+                "raw",
+                "rev",
+                "resize",
+            ]
+            .contains(scenario)
+            || !["c", "legacy", "nsh"].contains(implementation)
+            || !keys.insert((parsed_round, *scenario, *implementation))
+            || !matches!(*passed, "true" | "false")
+        {
+            return Err(io::Error::other(format!(
+                "invalid or duplicate sample key or result: {row}"
+            )));
+        }
+        let driver_ok = driver_exit.parse::<i32>().map_err(io::Error::other)? == 0;
         let sample = dir
             .join("samples")
             .join(format!("{round}-{scenario}-{implementation}"));
@@ -163,7 +205,7 @@ fn main() -> io::Result<()> {
             .entry((phase, *scenario, *implementation))
             .or_default();
         group.total += 1;
-        if *passed == "true" {
+        if *passed == "true" && driver_ok {
             group.passed += 1;
             for (samples, value) in group.values.iter_mut().zip(values) {
                 samples.extend(value);
