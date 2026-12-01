@@ -43,3 +43,11 @@ W01 的真实 PTY 通过整文件暂存和取消暂存、部分 hunk 暂存、�
 同机 arm64 锁定离线构建通过，生产单测 23/23，PTY 驱动单测 3/3。统一候选 SHA-256 为 `afca12f55a11911843f20ab22beb52e32cbeb25b903dbdfa85f0e232fc1d6316`。两组独立 `--w01`、三组 R05 只读、R04 的九组及 `r04-cross`、C03 smoke 均通过。R05 与交叉场景的前后快照逐字节一致。
 
 另在新建的单文件仓库中分别创建 linked worktree 和 split-index。把 `file.txt` 工作区内容改为与暂存版本不同，用 `TIG_SCRIPT` 依次运行 `:5`、`:status-update`、`:quit`，核对 index blob 等于工作区内容，再用 `:3`、`:status-update`、`:quit` 取消暂存。两个夹具的 index stage 记录恢复到初始值，工作区 blob 哈希一致。linked worktree 的主索引 SHA-256 一致，split-index 在写入后仍返回 shared index 路径。原始记录保存在工作区的 `target/w01-merge`。
+
+## 第三轮 K02 后续
+
+快进至 `35d726ff73a84c812a4c42f405ecc295f1feaddc` 后，在两份冻结 C 归档中配对复现。基线 Rust 的 `stage/default-test` 通过 12/14，`status/file-name-test` 通过 2/5。空文件标题的 `0%` 已在此基线通过。其余三个屏幕缺失是因为从空预览暂存后提前关闭了 stage，下一条关闭请求结束了会话。
+
+stage 的统计跳转按窗格高度居中，整个区段更新后从原区段行恢复父状态选择。空未跟踪预览拒绝暂存，仍可在 status 直接暂存空文件。分栏中暂存非空未跟踪文件后，预览接续未跟踪列表中的下一项。索引锁、原字节路径、状态版本、补丁校验和只读沙箱沿用原实现。
+
+Rust 1.97.0 锁定离线 arm64 构建通过，31 条单测通过。冻结的五项 stage 原脚本与 `status/file-name-test` 两端各通过 31 条原断言。六组 C/Rust 的 index stages、目标树 ID 和工作区文件 SHA-256 分别一致。真实 W01、W02 和 W01/W02 交叉 PTY 通过。W02 长驱动路径复跑时截断了确认提示，使用同一驱动的短路径副本重跑通过。Rust 二进制 SHA-256 为 `9ab9806dbcbd08fc30fbd1c27018f4f6f3ef0716ab2b6b2b9d442bc25c08d01d`。构建、配对和快照保存于 `target/w01-follow`，PTY 路径记录在其中的 `pty-path`。

@@ -204,18 +204,27 @@ impl PaneState {
             .collect();
         let filter = config.enabled(b"file-filter", true);
         let mut input = input;
-        let path_start = input
-            .iter()
-            .position(|arg| arg == "--")
-            .map(|at| at + 1)
-            .or_else(|| {
-                (self.format == Format::History
-                    && !*stdin
-                    && (!filter || config.enabled(b"show-changes", true))
-                    && input.iter().any(|arg| !arg.as_bytes().starts_with(b"-")))
-                .then(|| context.implicit_path_start(&input).ok().flatten())
-                .flatten()
-            });
+        let mut path_start = input.iter().position(|arg| arg == "--").map(|at| at + 1);
+        if path_start.is_none()
+            && self.format == Format::History
+            && !*stdin
+            && (!filter || config.enabled(b"show-changes", true))
+            && input.iter().any(|arg| !arg.as_bytes().starts_with(b"-"))
+        {
+            match context.implicit_path_start(&input) {
+                Ok(start) => path_start = start,
+                Err(error)
+                    if self.initial_history
+                        && error
+                            .get_ref()
+                            .and_then(|error| error.downcast_ref::<crate::git::OutputStatus>())
+                            .is_some_and(crate::git::OutputStatus::unknown_revision) =>
+                {
+                    return Err(io::Error::other("No revisions match the given arguments."));
+                }
+                Err(_) => {} // The data query reports failures that are not argument classification.
+            }
+        }
         self.history_paths.clear();
         if let Some(start) = path_start {
             if filter {
@@ -869,11 +878,11 @@ impl Browser {
         let focus = usize::from(format == Format::Diff);
         let mut pane = PaneState::new(label, format, source);
         pane.paths = paths::View::initial(format, &launch.args);
+        pane.initial_history = format == Format::History;
         pane.configure_history(&context, &config, &history_args, viewport.width)?;
         if format == Format::Raw {
             pane.configure_raw_history(&config);
         }
-        pane.initial_history = format == Format::History;
         pane.pending_line = launch.initial_line;
         pane.center_selection = format == Format::Log && launch.initial_line.is_some();
         pane.center_diff_selection = format == Format::Diff && launch.initial_line.is_some();
@@ -1115,7 +1124,10 @@ impl Browser {
                     {
                         pane.status = Some(output.to_string());
                     } else if !output.status.success() && !pane.external_pager {
-                        if self.config.pick && pane.initial_history && pane.rows.is_empty() {
+                        if pane.initial_history
+                            && pane.rows.is_empty()
+                            && (self.config.pick || output.unknown_revision())
+                        {
                             return Err(io::Error::other(
                                 "No revisions match the given arguments.",
                             ));
@@ -1550,11 +1562,15 @@ impl Browser {
                 if self.enter_path()? || (self.focus == 0 && self.references_history(false)?) {
                     return Ok(true);
                 }
+                let height = self.areas(area)[self.focus].height;
                 let pane = self.panes[self.focus].as_mut().unwrap();
                 if let Some(row) = pane.patch.jump(pane.position) {
                     pane.position = row;
                     pane.segment = 0;
                     pane.status = None;
+                    if pane.stage.is_some() {
+                        pane.center_on_diff_selection(usize::from(height.saturating_sub(2)));
+                    }
                 } else if self.focus == 0 && pane.selected_oid().is_some() {
                     self.open_diff(true)?;
                 } else {

@@ -57,8 +57,24 @@ impl Context {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> Command {
         let mut command = self.git_process(self.sandboxed_command("git"), false);
+        let count = match std::env::var_os("GIT_CONFIG_COUNT") {
+            None => Some(0),
+            Some(count) => count.to_str().and_then(|value| value.parse::<u32>().ok()),
+        }
+        .and_then(|count| count.checked_add(1));
+        if let Some(next) = count
+            && std::env::var_os("GIT_CONFIG_PARAMETERS").is_none_or(|value| value.is_empty())
+        {
+            let slot = next - 1;
+            command
+                .env("GIT_CONFIG_COUNT", next.to_string())
+                .env(format!("GIT_CONFIG_KEY_{slot}"), "core.fsmonitor")
+                .env(format!("GIT_CONFIG_VALUE_{slot}"), "false");
+        } else {
+            // Git applies GIT_CONFIG_PARAMETERS after the numbered entries.
+            command.args(["-c", "core.fsmonitor=false"]);
+        }
         command
-            .args(["-c", "core.fsmonitor=false"])
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_NO_LAZY_FETCH", "1");
@@ -80,7 +96,7 @@ impl Context {
     }
 
     fn git_process(&self, mut command: Command, forward_stdin: bool) -> Command {
-        command.current_dir(&self.cwd).arg("--no-pager");
+        command.current_dir(&self.cwd).env("GIT_PAGER", "cat");
         command.stdin(if forward_stdin {
             Stdio::inherit()
         } else {
@@ -118,6 +134,7 @@ impl Context {
         let output = self
             .read_only_command(["rev-parse", "--no-revs", "--no-flags"])
             .args(input)
+            .env("LC_ALL", "C")
             .traced_output()?;
         let bytes = checked(output)?;
         if bytes.is_empty() {

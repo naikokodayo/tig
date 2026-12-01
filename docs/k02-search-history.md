@@ -25,3 +25,45 @@ Rust 侧另传 `-o test/tools/test-graph`，本轮只复跑搜索。补充 PTY �
 日志、夹具、二进制和复跑驱动保存在 `/tmp/tig-search-history.p2rVkk`。原脚本结果见 `{c,rust,baseline}-frozen-clean.log`，交互验证见 `pty-{c,rust}.log`，容量边界见 `pty-c-overlimit-verified.log` 和 `pty-rust-overlimit.log`。初次将 `script` 的 stdin 接到 `/dev/null` 时，macOS 向 PTY 送出 Ctrl-D，两个 Rust 版本均先向下滚动 7 行，导致前 3 条普通搜索断言失败。初次日志和差异另存，洁净复跑由 `replay.py` 在子进程结束前保持输入管道打开。C 与 Rust 二进制的 SHA-256 分别为 `5c66c67f8db7fdd59d17132b6ecc22e770ac98674872ae1f295902fc1890aa20` 与 `c99ae4c13e1d8853c5cbcbdd6e23bea422656b637cc472198b1d7f119784670a`。
 
 本轮覆盖搜索行为，完整 K02、checkout/编辑器、图和大仓库性能门仍由集成轮复验。
+
+## Rust 补充验证入口
+
+以下命令从仓库根目录在真实 macOS 终端的脚本中执行。冻结 C 的构建依赖见 K02 文档。原测试在独立 HOME 下生成固定的 `steps`、期望、原断言记录和仓库夹具。保持终端 stdin 打开，避免 `script` 把 EOF 转为 Ctrl-D。 [K02 构建和夹具](k02-replay.md)
+
+```sh
+set -e
+run=$(mktemp -d /tmp/tig-search-replay.XXXXXX)
+cargo197=$(rustup which --toolchain 1.97.0 cargo)
+export RUSTC=$(rustup which --toolchain 1.97.0 rustc)
+"$cargo197" build --release --locked --offline --target-dir "$run/product"
+"$cargo197" build --manifest-path tools/p01/Cargo.toml --release --locked --offline \
+  --target-dir "$run/driver"
+
+mkdir "$run/frozen" "$run/frozen-home"
+git archive d0e095978f15f90f273cb3dc7c496d65d290afe6 | tar -xf - -C "$run/frozen"
+"$RUSTC" --edition 2021 tools/compat/k02.rs -o "$run/k02"
+(
+  cd "$run/frozen" || exit
+  HOME="$run/frozen-home" GIT_CONFIG_NOSYSTEM=1 K02_TEST_SHELL=1 TEST_OPTS=verbose \
+    /usr/bin/make -k V=1 CC=/usr/bin/clang TEST_SHELL="$run/k02" \
+    test/main/search-preload-test test/main/search-test
+)
+
+driver="$run/driver/release/tig-pty-baseline"
+c_tig="$run/frozen/src/tig"
+fixtures="$run/frozen/test/tmp/main"
+"$driver" --search-history "$c_tig" "$run/product/release/tig" "$fixtures" "$run/positive"
+
+if "$driver" --search-history "$c_tig" /usr/bin/true "$fixtures" "$run/negative" \
+  >"$run/negative.log" 2>&1; then
+  echo 'Expected the missing screen to fail' >&2
+  exit 1
+fi
+grep -F 'missing screen or expectation main.screen' "$run/negative.log"
+```
+
+入口要求冻结 C 的退出记录为零且原 2 条和 8 条断言全部到达并通过。运行时仅将固定步骤中的屏幕保存路径指向新目录，每个二进制使用独立的仓库副本与 HOME。驱动检查子进程退出、stdout、stderr、PTY 转录、termios 恢复和写回的 `.tig_history`，并依原规则比较预加载及普通搜索的全部屏幕。所有实际文件和屏幕差分保存在输出目录。反例中的 `true` 自行退出成功，驱动仍因缺少 `main.screen` 以非零退出。该入口给出补充 PTY 证据，K02 原脚本的 Readline 跳过单独保留。
+
+本机在产品提交 `9ce9533e86e35c4f61ed0f1ff559eadd8f13a1b6` 上以 Rust 1.97.0 arm64 完成产品和驱动的锁定离线 release 构建，P01 单测通过 9/9。新解包的冻结 C 原脚本通过 2/2 和 8/8，使用同一候选二进制运行原框架得到预加载按 Readline 条件跳过、普通搜索通过 8/8。补充入口的 C 和 Rust 均通过 2/2 和 8/8，四个 PTY 会话均恢复 termios，预加载屏幕和 stderr 逐字节相同。初次探查使用 5 秒上限时出现一次候选超时，最终入口采用原脚本的 10 秒上限，使用新夹具成功复跑。
+
+实际日志和文件位于 `/tmp/tig-search-driver.unVGAc`，包括 `original-c.log`、`original-rust.log`、`positive.log`、`negative-fresh.log` 和 `positive/` 下的两侧文件。候选 SHA-256 为 `59c523516427ef3cbffb8fe63056c270f752b91497df83e6e2f8b46f227dc805`。

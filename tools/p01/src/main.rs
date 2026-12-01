@@ -20,6 +20,7 @@ mod k01;
 mod pick;
 mod r04;
 mod resources;
+mod search;
 mod status;
 mod w02;
 
@@ -1252,6 +1253,16 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
     }
+    if let [option, baseline, candidate, frozen, evidence] = args.as_slice() {
+        if option == "--search-history" {
+            return search::run(
+                Path::new(baseline),
+                Path::new(candidate),
+                Path::new(frozen),
+                Path::new(evidence),
+            );
+        }
+    }
     if let [option, wrapper, c_bin, candidate, compat, evidence] = args.as_slice() {
         if option == "--tig-pick" {
             return pick::run(
@@ -1276,6 +1287,7 @@ fn main() -> io::Result<()> {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
         eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot|--w02 BIN NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --k01 C_BIN RUST_BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --search-history C_BIN RUST_BIN FROZEN_TEST_TMP_MAIN NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --tig-pick C_WRAPPER C_BIN_DIR RUST_PICK COMPAT_WRAPPER NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
