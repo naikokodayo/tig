@@ -71,3 +71,15 @@ C 通过 18 项和 94 条断言。Rust 通过 6 项，共 44 条通过断言，1
 - 完整子集结果为 C 18 通过、1 跳过，共 94 条通过断言。Rust 10 通过、8 失败、1 跳过，共 62 条通过与 32 条失败断言。跳过项为缺少外部 `diff-highlight` 的颜色测试。其余八项涉及外部高亮、四组 editor 路径和交接、树到 blob 导航、main 到暂存补丁的行号联动、以及 `--no-walk --stdin` 图标。外部高亮输出仍未接入候选，保留已有的控制字符清理策略。 [逐项配对记录](evidence/r02-arm64/pure-diff-results.tsv)
 
 控制终端与原脚本日志保存在 `/tmp/tig-r02-pure.TwWZ2W` 的 `pty1`、`run1`、`k01` 和专项目录中。本轮验证功能与恢复。
+
+## 外部 diff-highlight
+
+受验代码 `20dc37622c8d7cb590b8f5d3e443fa95df79cbd5` 基于 `d3d96c4c048bda23c976b1a117c6d11fa4b6afae`。候选 SHA-256 为 `74eac5fb97aa0c5325f460c6025084da3131c799cf7bf413d383c792d7626090`。
+
+- `true`、`yes` 和 `1` 选择默认程序，先查 PATH，再查 Git contrib 路径。自定义值按配置中的原字节 argv 启动。未配置、显式关闭或 word diff 沿用直接读取。找不到过滤器时保留空 diff 与交互诊断。
+- 过滤器在独立会话中运行，没有控制终端。Git stdout 通过管道直接送至过滤器，原 Git 参数和进程组保持独立。后台读取继续分批呈现输出，取消会终止并回收两组。stage 沿用原始输入与补丁依据，refs 派生过滤器继承只读沙箱。
+- 支持的 SGR 在读取层转换为样式，由终端宿主应用颜色能力规则。OSC、其他 CSI 和字符串控制序列被丢弃。真实 PTY 夹具验证过滤器无法打开 `/dev/tty`，允许的红色前景和索引背景可见，OSC 标题及设备状态查询均未到达终端。
+
+Apple Silicon 锁定构建和 25 条 Rust 单测通过。冻结 C 与 Rust 均通过高亮的 3 条屏幕与 3 条 stderr 原断言，也各通过此前四项 diff 的 22 条原断言及 12 项普通 PTY。两侧按同一原因跳过依赖实际 Git contrib 插件的颜色用例。本机证据在 `/tmp/tig-r02-highlight.8LTR06` 的 `final`、`normal-pty` 与 `control-color-pty`。
+
+补跑旧 C02 取消驱动时，候选与精确基线均在进入 diff 前被仅允许 log/show 的 Git shim 拒绝。此次双进程取消与回收由新 Rust 单测验证。相关拒绝记录见同目录的 `c02-cancel` 和 `baseline-c02-cancel`。
