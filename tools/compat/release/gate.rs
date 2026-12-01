@@ -2,6 +2,8 @@
 use std::os::unix::{ffi::OsStrExt, net::UnixDatagram, process::CommandExt};
 
 const PARENT: &str = "27c78f45d74a8dda5e4b3cdac03e02d06898fc5f";
+const COLOR_TEST: &str = "test/diff/diff-highlight-color-test";
+const COLOR_SCREEN: &str = "diff-highlight-with-custom-colors.screen";
 const SEARCH_PRELOAD: &str = "test/main/search-preload-test";
 const SEARCH_NORMAL: &str = "test/main/search-test";
 const HISTORY_FILTER: &str = "test/main/filter-args-test";
@@ -9,7 +11,7 @@ const STATUS_FILTER: &str = "test/status/file-filter-test";
 const TARGETS: &[&str] = &[SEARCH_PRELOAD, SEARCH_NORMAL, HISTORY_FILTER, STATUS_FILTER];
 const SKIPS: &[(&str, &[u8])] = &[
     (
-        "test/diff/diff-highlight-color-test",
+        COLOR_TEST,
         b"The test requires diff-highlight, usually found in share/git-core-contrib\n",
     ),
     (
@@ -656,6 +658,27 @@ fn search_proof(root: &Path, pair: &Path) -> io::Result<()> {
     )
 }
 
+fn color_pass(result: &Outcome, marks: &[String]) -> bool {
+    result.code == Some(0)
+        && result.ok == 1
+        && result.fail == 0
+        && result.skip.is_none()
+        && result.skipped_cases.is_empty()
+        && marks == ok_marks(&[COLOR_SCREEN])
+}
+
+fn frozen_totals(passed: usize, assertions: usize, color_passed: bool) -> io::Result<()> {
+    let extra = usize::from(color_passed);
+    check(
+        (passed, assertions) == (156 + extra, 591 + extra),
+        format!(
+            "expected frozen C {} passes / {} assertions, got {passed} / {assertions}",
+            156 + extra,
+            591 + extra
+        ),
+    )
+}
+
 fn classify(root: &Path, pair: &Path, scripts: &[&str], complete: bool) -> io::Result<bool> {
     let mut report = File::create(root.join("release.tsv"))?;
     writeln!(
@@ -665,6 +688,7 @@ fn classify(root: &Path, pair: &Path, scripts: &[&str], complete: bool) -> io::R
     let mut acceptable = true;
     let mut passed_c = 0;
     let mut asserts_c = 0;
+    let mut color_passed = false;
     for &script in scripts {
         let c = pair.join("c");
         let rust = pair.join("candidate");
@@ -673,13 +697,15 @@ fn classify(root: &Path, pair: &Path, scripts: &[&str], complete: bool) -> io::R
         passed_c += usize::from(c_result.state() == "passed");
         asserts_c += c_result.ok;
         let known_skip = SKIPS.iter().find(|(path, _)| *path == script);
-        let c_ok = c_result.code == Some(0)
-            && c_result.fail == 0
-            && c_result.skipped_cases.is_empty()
-            && match known_skip {
-                Some((_, why)) => c_result.ok == 0 && c_result.skip.as_deref() == Some(*why),
-                None => c_result.ok > 0 && c_result.skip.is_none(),
-            };
+        let color = script == COLOR_TEST && color_pass(&c_result, &markers(&fixture(&c, script))?);
+        let c_ok = color
+            || (c_result.code == Some(0)
+                && c_result.fail == 0
+                && c_result.skipped_cases.is_empty()
+                && match known_skip {
+                    Some((_, why)) => c_result.ok == 0 && c_result.skip.as_deref() == Some(*why),
+                    None => c_result.ok > 0 && c_result.skip.is_none(),
+                });
         let mut detail = "-";
         let verdict = if !c_ok {
             Err(io::Error::other(format!(
@@ -689,7 +715,7 @@ fn classify(root: &Path, pair: &Path, scripts: &[&str], complete: bool) -> io::R
             && r_result.matches(&c_result)
             && markers(&fixture(&c, script))? == markers(&fixture(&rust, script))?
         {
-            Ok(if known_skip.is_some() {
+            Ok(if c_result.skip.is_some() {
                 "same-original-skip"
             } else {
                 "original-pass"
@@ -715,6 +741,7 @@ fn classify(root: &Path, pair: &Path, scripts: &[&str], complete: bool) -> io::R
         };
         match verdict {
             Ok(verdict) => {
+                color_passed |= color;
                 let evidence = match (verdict, script) {
                     ("supplemental-pty", _) => "search-pty/",
                     ("internal-query-expression", HISTORY_FILTER) => "history/",
@@ -732,10 +759,7 @@ fn classify(root: &Path, pair: &Path, scripts: &[&str], complete: bool) -> io::R
         }
     }
     if complete {
-        check(
-            (passed_c, asserts_c) == (156, 591),
-            format!("expected frozen C 156 passes / 591 assertions, got {passed_c} / {asserts_c}"),
-        )?;
+        frozen_totals(passed_c, asserts_c, color_passed)?;
     }
     Ok(acceptable)
 }
@@ -961,6 +985,71 @@ mod release_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn color_requires_exact_paired_original_outcomes() -> io::Result<()> {
+        let root = Scratch::new("color");
+        let screen = "  [OK] diff-highlight-with-custom-colors.screen assertion\n";
+        let skip = "The test requires diff-highlight, usually found in share/git-core-contrib\n";
+        let pass = ("0", screen, "");
+        let extra = format!("{screen}{screen}");
+        let skipped = ("0", "", skip);
+        for (c, rust, expected) in [
+            (pass, pass, Some("original-pass")),
+            (skipped, skipped, Some("same-original-skip")),
+            (pass, skipped, None),
+            (skipped, pass, None),
+            (pass, ("1", screen, ""), None),
+            (pass, ("0", "[FAIL] screen mismatch\n", ""), None),
+            (pass, ("0", "", ""), None),
+            (("0", "", ""), pass, None),
+            (pass, ("0", screen, skip), None),
+            (("0", &extra, ""), ("0", &extra, ""), None),
+            (skipped, ("0", "", "different reason\n"), None),
+            (
+                ("0", "  [OK] wrong assertion\n", ""),
+                ("0", "  [OK] wrong assertion\n", ""),
+                None,
+            ),
+        ] {
+            for (side, (exit, marks, reason)) in [("c", c), ("candidate", rust)] {
+                let dir = fixture(&root.0.join(side), COLOR_TEST);
+                fs::create_dir_all(&dir)?;
+                fs::write(dir.join(".k02-exit"), exit)?;
+                fs::write(dir.join(".test-result"), marks)?;
+                let path = dir.join(".test-skipped");
+                if reason.is_empty() {
+                    if path.exists() {
+                        fs::remove_file(path)?;
+                    }
+                } else {
+                    fs::write(path, reason)?;
+                }
+            }
+            assert_eq!(
+                classify(&root.0, &root.0, &[COLOR_TEST], false)?,
+                expected.is_some()
+            );
+            let report = fs::read_to_string(root.0.join("release.tsv"))?;
+            assert!(report.contains(&format!(
+                "{COLOR_TEST}\t{}\t",
+                expected.unwrap_or("rejected")
+            )));
+        }
+        for color in [false, true] {
+            let extra = usize::from(color);
+            frozen_totals(156 + extra, 591 + extra, color)?;
+            for (passed, assertions) in [
+                (155 + extra, 591 + extra),
+                (157 + extra, 591 + extra),
+                (156 + extra, 590 + extra),
+                (156 + extra, 592 + extra),
+            ] {
+                assert!(frozen_totals(passed, assertions, color).is_err());
+            }
+        }
+        Ok(())
     }
 
     #[test]

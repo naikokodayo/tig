@@ -1,6 +1,6 @@
 # K02 · 发布验收
 
-发布验收固定上游 C 为 `d0e095978f15f90f273cb3dc7c496d65d290afe6`，从该 Git 对象归档取出原件。运行器校验固定的上游 `test` 树 ID 和 tar SHA-256，在执行前用同一受校验归档独立解包并核对派生夹具的测试树。活跃工作树与 Cargo 源包不需要旧 `test/`，原件可从固定提交恢复。冻结 C 须通过 156 个脚本、591 条断言，另有两项原环境跳过，原因分别是缺少 diff-highlight 与该 ASan 回归需要专用构建。任一未到达、不同跳过理由、额外失败或缺少证据都会使发布验收失败。
+发布验收固定上游 C 为 `d0e095978f15f90f273cb3dc7c496d65d290afe6`，从该 Git 对象归档取出原件。运行器校验固定的上游 `test` 树 ID 和 tar SHA-256，在执行前用同一受校验归档独立解包并核对派生夹具的测试树。活跃工作树与 Cargo 源包不需要旧 `test/`，原件可从固定提交恢复。冻结 C 须通过 156 个脚本、591 条断言。若 `diff-highlight-color-test` 在双方实际通过唯一的冻结屏幕断言，计数须为 157 个脚本、592 条断言；若缺少 diff-highlight，双方须按同一条冻结理由跳过。ASan 回归仍需按原先决条件跳过。任一未到达、不同跳过理由、额外失败或缺少证据都会使发布验收失败。
 
 ## 复跑和导出
 
@@ -49,3 +49,23 @@ work=$(mktemp -d /tmp/tig-k02-release.XXXXXX)
 冻结 C 四个定向脚本通过 19 条原断言。Rust 的 Readline 原跳过、真实 PTY 两侧各 2 条预加载与 8 条普通搜索、两侧缺屏负控，以及 `filter-args` 的两条原 trace 失败和 `file-filter` 的原退出 1 与四条未到达断言均有原始记录。附加的 `no-matching-commmits-test` 两侧各通过两条原断言。Tig 以 1 退出，stderr 逐字匹配，未生成屏幕，原断言脚本退出 0。发布运行器单测通过 5/5，改写归档派生夹具和篡改 tar 均被拒绝。
 
 证据根目录为 `/tmp/tig-k02-objects.TIjghV/`。构建、单测、包清单分别见 `cache-build.log`、`gate-tests.log` 与 `package-tar.txt`，补测和原始执行见 `cached/` 中的 `release.tsv`、`inputs.sha256`、`pair/*/test/tmp/` 和两份 `*-invalid-revision.log`。重复的冷构建在依赖编译阶段停止。完整发布矩阵留待 R02 集成。
+
+## 颜色用例的两种环境
+
+GitHub run 46735347624 attempt 2 在 arm64 上的原始附件位于 `/tmp/tig-ci-attempt2.BGF5Wd/tmp/tig-ci.x9T910/release`。严格 TSV 记录双方颜色用例各通过一条断言、退出 0，两份 make 日志独立确认断言计数。下载附件未包含逐脚本断言标记，离线核对从冻结源核实唯一断言的名称，并沿用附件已经通过的补测分类。在与原 TSV 和日志核对后，重分类表包含 158 项，零拒绝。唯一变化是颜色用例由拒绝改为原通过。
+
+在缺少 diff-highlight 的原 arm64 证据中，两侧原退出均为 0 且没有原断言执行。下面从仓库提取原跳过理由并运行同一分类器的成对标记测试。测试也覆盖双方原通过、单方跳过、错误理由、失败、错误断言身份以及意外计数。
+
+```sh
+tar -xOf tools/compat/evidence-arm64/raw-results.tar.gz \
+  c/test/tmp/diff/diff-highlight-color-test/.test-skipped \
+  candidate/test/tmp/diff/diff-highlight-color-test/.test-skipped
+rustup run 1.97.0 rustc --edition 2021 --test tools/compat/k02-release.rs \
+  -o /tmp/tig-k02-color-tests
+/tmp/tig-k02-color-tests --exact release::release_tests::color_requires_exact_paired_original_outcomes
+python3 /tmp/tig-k02-color.cqCXA2/replay.py \
+  /tmp/tig-ci-attempt2.BGF5Wd/tmp/tig-ci.x9T910/release \
+  > /tmp/tig-k02-color.cqCXA2/release.reclassified.tsv
+```
+
+该重分类复核原下载证据，未重新执行 GitHub 工作流或生成发布通过标记。
