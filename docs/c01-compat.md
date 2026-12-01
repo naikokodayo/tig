@@ -1,0 +1,57 @@
+# C01 · 生产入口 C/Rust 配对
+
+Rust 固定为集成本地提交 `58f6d35414a3755f0d19df9548fe645ddeeea113`。C 固定为上游 `d0e095978f15f90f273cb3dc7c496d65d290afe6`，沿用 P01 的 arm64 C 产物。两端同在 Apple Silicon、macOS 26.6（25G5057c）及 Apple Git 2.50.1 上运行。Rust 使用 1.97.0，从固定提交的归档以 `cargo build --locked --release --offline --target aarch64-apple-darwin` 构建生产 `tig`。
+
+## 方法
+
+- 隔离 HOME、Git 配置和仓库。夹具含两个固定提交，第一笔添加 `dir with space/nested`、`--stdin` 和字面文件 `literal*`，第二笔添加 `literalX`。另建 linked worktree、子模块、bare clone 和仓库外目录。无效 UTF-8 路径 `index-\xff` 在 APFS 上无法创建，通过 `git update-index -z --index-info` 写入隔离索引后提交。同一索引还含带换行的路径 `index-line\nbreak`。
+- 每条 C/Rust 配对使用独立的 100×20 PTY。需要管道的案例把 fd 0 指向独立管道，保留 PTY 给实际键盘和画面。等待场景使用的锚点，必要时按 Enter，最后从 PTY 发退出键。记录原始输出、进程退出状态及运行前后的 termios。帮助、版本、`-C` 失败和无控制终端案例直接捕获 stdout/stderr。
+- `rustc --edition 2024 tools/c01/git-trace.rs -o "$trace_bin/git"` 构建夹具专用代理。把代理目录放在 PATH 首位，设置绝对路径 `TIG_C01_TRACE`，同时打开 `GIT_TRACE2_EVENT`。代理将 cwd、所选 Git 环境和每个 argv 元素逐项十六进制写入日志，再以同 PID exec `/usr/bin/git`，保留 fd、工作目录及退出语义。用真实 Git 的 Trace2 核对失败码，用 PTY 锚点核对可见语义。C 的预探测请求和 Rust 的直接数据请求均保留。
+- 上游原始断言在独立的固定 C 源码归档中用原测试工具执行，保留原脚本、输入和预期。以下生产差分独立运行两个实际二进制，依据 Git 请求及 PTY 行为判断。
+
+## 原始 C 断言
+
+`main/stdin-test`、`main/pretty-raw-test`、`main/git-alias-test`、`main/all-arg-test`、`refs/worktree-test`、`status/worktree-test` 和 `status/submodule-editor-test` 共 15 条原断言通过。Rust 对需要脚本、完整视图或外部编辑器调用的原断言仍有交付依赖。
+
+## 生产配对结果
+
+### argv、cwd 与 Git 环境
+
+- **通过 · 参数边界**（`argv-space`、`argv-dash`）。`HEAD -- 'dir with space/nested'` 的路径在两端均为一个 argv 元素。`HEAD -- --stdin` 在终端 stdin 下将 `--stdin` 作为路径交给 Git。两端均只显示 `C01 FIRST`、退出 0 并恢复 termios。
+- **通过 · 初始行**（`line`）。在无工作树的两提交仓库运行 `+2` 后按 Enter。两端的 `git show` 请求指向同一完整 OID `8182ee06958ce1b265b14f3469e6551d500f5df0`，Git show 和 Tig 均退出 0。C 额外执行的 `git describe --tags` 无匹配退出 128。
+- **通过 · 逐层 cwd**（`chained-c`）。从仓库外执行 `-C <repo> -C 'dir with space' HEAD -- nested`。两端的数据 Git 请求都在子目录运行，均保留相对路径 `nested` 并只显示第一笔提交。
+- **通过 · Git 环境**（`git-env`、`alias-env`、`alias-path`）。从仓库外设置绝对 `GIT_DIR` 与 `GIT_WORK_TREE`，两端在原 cwd 以相同环境读到同一历史。从仓库根模拟 Git alias 传入绝对 `GIT_DIR` 和 `GIT_PREFIX='dir with space/'`，数据请求都切到对应子目录、清空 `GIT_PREFIX` 并将 `GIT_WORK_TREE` 设为根。附加 `-- nested` 时两端只显示第一笔。真实 Git alias 的原 C 断言另见上节。
+- **退出一致，输出有差异 · 帮助、版本和无效目录**（`help`、`version`、`bad-c-help`）。无控制终端、仓库外执行帮助与版本，两端 stdout 有内容、stderr 为空、无 Git 请求，退出 0。Rust 帮助的视图枚举较少，版本为 `0.1.0`，C 额外输出依赖版本。无法进入的 `-C missing` 优先于帮助执行，两端均无 stdout、退出 1。C 指明 `missing`，Rust 报 OS error 2。
+
+### 仓库与 stdin
+
+- **通过 · 普通仓库、linked worktree、submodule、bare**（`normal`、`linked`、`submodule`、`bare`）。两端均以对应目录为 `git log` 的 cwd，普通仓库、linked worktree 和 bare 显示同两笔提交，submodule 显示独立的 `C01 SUBMODULE`。正常退出 0、termios 恢复。该结果覆盖生产历史入口利用 Git 发现仓库；探测 API 返回的元数据以及 refs、status 和编辑器操作仍有各自集成范围。
+- **通过 · 普通 pager**（`repo-pager`、`outside-pager`）。仓库内外均把 `C01 PAGER` 送入 fd 0，两端从 PTY 看到同样文本，均无历史或详情数据请求，退出 0。C 在仓库外自行探测时 Git 返回 128，Rust 直接消费输入。
+- **通过 · 仓库内 raw 管道**（`raw-pipe`）。将真实 `git log --pretty=raw` 输出送给 `tig --pretty=raw`。两端显示同两个提交，均无新的数据 `git log`，退出 0。
+- **差异 · 仓库外 raw 管道**（`outside-raw-pipe`）。同一输入从仓库外启动，C 的参数预探测返回 128，应用报 `No revisions match` 并退出 1。Rust 直接读取 raw 提交并退出 0。此行为差异已经交协调者裁决。
+- **通过 · revision 管道**（`rev-pipe`）。将第一笔 OID 加 LF 送给 `--no-walk --stdin`。两端数据请求均为含这两个选项的真实 `git log`，只显示第一笔，Git 和 Tig 均退出 0。
+- **通过所测语义 · show 直接消费 diff**（`show-pipe`）。以真实 `git show <第二笔>` 输出做 stdin，运行 `tig show`。两端 PTY 可见同一提交标题，未另启动 Git show，均退出 0。C 另有 tags 探测。完整 diff 画面和浏览由 R02 继续验证。
+- **通过所测语义 · show 转发 revision**（`show-rev-pipe`）。将第一笔 OID 送给 `tig show --stdin`，日志中两端都启动带 `--stdin` 的真实 `git show`，画面均出现第一笔提交，正常退出 0。
+- **受视图限制 · 忽略 stdin**（`status-pipe`）。以 clean submodule 为 cwd，向 `tig status` 送入标记。C 明确报 `Ignoring stdin.` 并退出 1，Rust 以当前迁移阶段视图不可用退出 1。两端没有显示输入标记。未据此判定 Rust status 已具备相同的 stdin 行为。
+
+### 路径字节和 literal pathspec
+
+- **通过 · CLI literal pathspec**（`literal-magic`、`literal-env`、`glob-control`）。`HEAD -- ':(literal)literal*'` 与 `GIT_LITERAL_PATHSPECS=1 tig HEAD -- 'literal*'` 均只命中第一笔；去除 literal 约束的对照两端均命中第一、第二笔。日志确认 pathspec 字节完整、环境变量原样继承。这是用户显式 pathspec 的生产证据，视图所选路径进入 `literal_path_command` 的场景仍需相应视图集成。
+- **通过 · 非 UTF-8 索引路径**（`nonutf8-index`）。实测 APFS 创建 `index-\xff` 返回 errno 92（Illegal byte sequence）。通过 Git index 写入并提交后，向两个 Tig 传入相同字节。两端用于读取历史的 `git log` 均收到单个 `696e6465782dff` 参数，只显示第一笔并退出 0。
+- **差异 · 路径无匹配**（`no-path-match`）。`HEAD -- does-not-exist` 在两端实际执行的 `git log` 均成功退出 0。C 判定无匹配并退出 1，Rust 停留在空历史，按退出键后退出 0。
+- **上游差异 · 含 LF 的路径**（`newline-index`）。C 初次 `rev-parse` 收到单个 `index-line\nbreak`，实际 `git log` 则收到 `index-line` 和 `break` 两个参数。C 退出 1；Rust 的真实 Git 请求保留单个 `696e6465782d6c696e650a627265616b`，显示第一笔并退出 0。Rust 结果符合迁移要求的原字节路径契约。
+
+### 退出、失败与未交付功能
+
+- **退出一致，失败阶段有差异**（`outside-tty`、`outside-rev-pipe`、`bad-rev`、`injected-git`）。仓库外 TTY、仓库外 revision 管道、仓库内无效 revision 及显式指向不存在目录的 `GIT_DIR`，两端均退出 1。C 的 Git 预探测退出 128，向用户报告仓库或 revision 失败。Rust 启动数据 `git log`，保留 Git 128 并报告 Git stderr。
+- **退出一致 · 转发后的 Git 失败**（`bad-rev-pipe`）。仓库内 `--stdin` 收到不存在的 revision，两个真实的数据 `git log` 都退出 128，Tig 均退出 1。C 报 `No revisions match`，Rust 报 Git 状态及具体错误。
+- **退出一致 · 无控制终端**（`no-tty`）。断开控制终端后送入普通 stdin，两端均退出 1，无 stdout。C 报 `Failed to open tty for input`，Rust 报 `no controlling terminal`。
+- **差异 · SIGTERM**（`terminate`）。见到同一历史锚点后从外部发 SIGTERM；C 正常退出 1，Rust 的 wait status 是由信号 15 终止。两端 termios 均恢复。这条只核对能看到的数据和终端交还，活动 Git 后代回收仍按 C02 的专项测试判定。
+- **受视图和脚本限制**（`refs`）。C `refs` 实际调用 `show-ref --head --dereference` 并显示引用，Rust 退出 1 且报告视图未交付。C 的 `TIG_SCRIPT`、完整视图和外部编辑器断言原样保留，依赖 C03、R03、R04 和 R05 等后续入口。Rust 普通生产历史路径本轮未发起 `show-ref` 请求，模块级引用或分帧测试未计为生产配对。
+
+## 证据与验收边界
+
+- 36 个配对场景，72 次生产入口调用。其中 64 次使用真实 PTY，termios 恢复 64/64，无驱动超时。每条场景的应用状态、Git 请求、Git Trace2（有 Git 请求时）和 PTY 输出均保存在本地包 `/tmp/tig-c01-pair.Cmp0vPAE/c01-compat-evidence.tar.gz`，其 SHA-256 为 `14aafe7e3df6063ab7b07b47a62c272ea7a1797cc484e6c0083a9ad84e5d140e`。包内含 `matrix.py` 夹具及 PTY 驱动、`evidence/results.json`、解码摘录、构建日志和原始 C 断言结果。
+- 复跑时解包，另选一个空目录作 `$work`，用上文命令把代理编译为 `$work/bin/git`，再执行 `python3 matrix.py "$work" "$rust_tig" "$c_tig"`。驱动在该目录创建隔离仓库及 `evidence/`。
+- C 二进制 SHA-256 为 `b4aa28aff2bb8d85b0eaddd5aaede89b23cedcdd44463342cb917084012f688b`，Rust 二进制 SHA-256 为 `b518aa62d00b07a6178ea4d64431a405a1f5575237df92bce5bf706a65f4b820`。
+- 本轮为 C01 的生产入口兼容证据。记录的运行时差异等待裁决，K02 完整发布门保持，正式性能未复跑。
