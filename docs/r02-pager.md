@@ -83,3 +83,17 @@ C 通过 18 项和 94 条断言。Rust 通过 6 项，共 44 条通过断言，1
 Apple Silicon 锁定构建和 25 条 Rust 单测通过。冻结 C 与 Rust 均通过高亮的 3 条屏幕与 3 条 stderr 原断言，也各通过此前四项 diff 的 22 条原断言及 12 项普通 PTY。两侧按同一原因跳过依赖实际 Git contrib 插件的颜色用例。本机证据在 `/tmp/tig-r02-highlight.8LTR06` 的 `final`、`normal-pty` 与 `control-color-pty`。
 
 补跑旧 C02 取消驱动时，候选与精确基线均在进入 diff 前被仅允许 log/show 的 Git shim 拒绝。此次双进程取消与回收由新 Rust 单测验证。相关拒绝记录见同目录的 `c02-cancel` 和 `baseline-c02-cancel`。
+
+## 最近标签描述
+
+代码 `1373599eaf4a2a9df1e14126b66010d9e7ed4a12` 基于 `f07127fd93b8d02edad47e55aec132554ee83116`。受验 arm64 产物 SHA-256 为 `7d69d2c0fb90d49d9a544953b21e00c7f641cecdedded18b84714be452373c0e`。
+
+从既有引用快照取得直接标签信息，主视图启动没有新增 Git 命令。diff 首次输出照常流式到达，随后以窗格自己的只读 Git 请求运行 `describe --tags --long`，请求可取消。已有直接标签的关联提交跳过查询。查询失败或没有可达标签时不追加描述。原 C 在关联详情中描述所选 OID，在独立 `show` 中以 HEAD 为描述目标。原始补丁、stage 和外部高亮路径保持独立。
+
+冻结 C 和 Rust 的临时仓库探针覆盖按引用类型与名称排序、`reference-format` 隐藏引用、主视图引用列关闭、直接标签和无可达标签。Git 跟踪确认单独打开 main 和打开直接标记的关联提交均未执行 describe。独立 `show --no-decorate` 的既有边界仍在，Git 省略直接引用后 Rust 只能追加最近标签，C 仍显示由自身引用快照生成的直接引用。
+
+离线锁定 arm64 构建和 34 条 Rust 单测通过。冻结脚本使用保留原断言且不向 PTY 注入输入的驱动，日志保存在 `/tmp/tig-r02-describe.Z44gRF/accepted`。试跑曾由系统 `script` 的输入 EOF 触发翻页，复验改用 R01 的现有无输入 PTY 包装。C02 的旧 shim 拒绝集成基线新增的仓库探测。临时驱动只转发这些 Git 探测，原按键、回收和终端恢复断言通过。
+
+普通 PTY 的仓库外 raw 用例在精确基线和候选中均超时，属于该基线已移除的预检语义。本轮保留此差异，未改 main 启动或选择路径。
+
+最终冻结配对覆盖 20 个脚本。两侧各通过 19 个脚本和 102 条断言，均因缺少真实 contrib 插件跳过一个高亮颜色脚本。其中 `main/mailmap-test` 为 2/2，W02 六个脚本为 58/58。R02 普通 PTY 为 C 12/12 和 Rust 11/12，唯一例外是上述仓库外 raw。K01 配对和临时驱动下的 C02 进程取消均通过。
