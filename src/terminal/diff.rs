@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+pub(super) const SHOW_ARGS: &[&str] = &[
+    "show",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--pretty=fuller",
+    "--use-mailmap",
+    "--decorate=short",
+    "--root",
+    "--patch-with-stat",
+];
+
+pub(super) fn commit(line: &[u8]) -> Option<&str> {
+    let oid = line
+        .strip_prefix(b"commit ")?
+        .split(|b| b.is_ascii_whitespace())
+        .next()?;
+    let oid = oid.strip_prefix(b"-").unwrap_or(oid);
+    ((4..=64).contains(&oid.len()) && oid.iter().all(u8::is_ascii_hexdigit))
+        .then(|| std::str::from_utf8(oid).unwrap())
+}
+
+#[derive(Default)]
+pub(super) struct Patch {
+    commits: Vec<Commit>,
+}
+
+#[derive(Default)]
+struct Commit {
+    oid: Option<String>,
+    start: usize,
+    stat: Vec<usize>,
+    files: Vec<File>,
+}
+
+struct File {
+    start: usize,
+    old: Option<OsString>,
+    new: Option<OsString>,
+    lines: Vec<(usize, bool, usize)>,
+    hunk: Option<[(usize, usize); 2]>,
+}
+
+impl Patch {
+    pub(super) fn read(&mut self, row: usize, line: &[u8]) {
+        let oid = commit(line);
+        if self.commits.is_empty() || oid.is_some() {
+            self.commits.push(Commit {
+                oid: oid.map(str::to_owned),
+                start: row,
+                ..Commit::default()
+            });
+        }
+        let patch = self.commits.last_mut().unwrap();
+        let header = line
+            .strip_prefix(b"diff --git ")
+            .map(same_path_header)
+            .or_else(|| {
+                line.strip_prefix(b"diff --cc ")
+                    .or_else(|| line.strip_prefix(b"diff --combined "))
+                    .map(|path| pathname(path, b""))
+            });
+        if let Some(path) = header {
+            patch.files.push(File {
+                start: row,
+                old: path.clone(),
+                new: path,
+                lines: Vec::new(),
+                hunk: None,
+            });
+        } else if let Some(file) = patch.files.last_mut() {
+            if let Some(range) = line.strip_prefix(b"@@ ") {
+                file.hunk = hunk(range);
+            } else if let Some(ranges) = &mut file.hunk {
+                let sides = match line.first() {
+                    Some(b'-') => [true, false],
+                    Some(b'+') => [false, true],
+                    Some(b' ') => [true, true],
+                    _ => return,
+                };
+                let old = sides[0] && !sides[1];
+                if sides
+                    .iter()
+                    .zip(ranges.iter())
+                    .all(|(&used, &(_, remaining))| !used || remaining > 0)
+                {
+                    file.lines.push((row, old, ranges[usize::from(!old)].0));
+                    for (used, (number, remaining)) in sides.into_iter().zip(ranges.iter_mut()) {
+                        if used {
+                            *number = number.saturating_add(1);
+                            *remaining -= 1;
+                        }
+                    }
+                }
+                if ranges.iter().all(|&(_, remaining)| remaining == 0) {
+                    file.hunk = None;
+                }
+            } else if let Some(path) = line.strip_prefix(b"--- ") {
+                file.old = pathname(path, b"a/");
+            } else if let Some(path) = line.strip_prefix(b"+++ ") {
+                file.new = pathname(path, b"b/");
+            } else if let Some(path) = line.strip_prefix(b"rename from ") {
+                file.old = pathname(path, b"");
+            } else if let Some(path) = line.strip_prefix(b"rename to ") {
+                file.new = pathname(path, b"");
+            }
+        } else if stat_entry(line) {
+            patch.stat.push(row);
+        }
+    }
+
+    fn at(&self, row: usize) -> Option<&Commit> {
+        self.commits.get(
+            self.commits
+                .partition_point(|commit| commit.start <= row)
+                .checked_sub(1)?,
+        )
+    }
+
+    pub(super) fn jump(&self, row: usize) -> Option<usize> {
+        let commit = self.at(row)?;
+        let index = commit.stat.binary_search(&row).ok()?;
+        Some(commit.files.get(index)?.start)
+    }
+
+    // shortcut: resolve a hunk against the patch sides, follow blame provenance when R03 is available.
+    pub(super) fn origin(&self, row: usize) -> Option<(String, &OsString, usize)> {
+        let commit = self.at(row)?;
+        let mut oid = commit.oid.clone()?;
+        let (file, old, number) = if let Ok(index) = commit.stat.binary_search(&row) {
+            (commit.files.get(index)?, false, 1)
+        } else {
+            let file = commit.files.get(
+                commit
+                    .files
+                    .partition_point(|file| file.start <= row)
+                    .checked_sub(1)?,
+            )?;
+            let index = file
+                .lines
+                .binary_search_by_key(&row, |&(row, _, _)| row)
+                .ok()?;
+            let (_, old, number) = file.lines[index];
+            (file, old, number)
+        };
+        let path = if old {
+            oid.push('^');
+            file.old.as_ref()
+        } else {
+            file.new.as_ref()
+        }?;
+        Some((oid, path, number.saturating_sub(1)))
+    }
+}
+
+fn stat_entry(line: &[u8]) -> bool {
+    let Some(sep) = line.iter().rposition(|&b| b == b'|') else {
+        return false;
+    };
+    let value = line[sep + 1..].trim_ascii();
+    line.starts_with(b" ")
+        && !line.starts_with(b"    ")
+        && (value.starts_with(b"Bin ")
+            || value == b"Unmerged"
+            || (value.first().is_some_and(u8::is_ascii_digit)
+                && value
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'+' | b'-'))))
+}
+
+fn hunk(range: &[u8]) -> Option<[(usize, usize); 2]> {
+    let mut fields = range.split(|&byte| byte == b' ');
+    let mut parse = |sign: u8| {
+        let text = std::str::from_utf8(fields.next()?.strip_prefix(&[sign])?).ok()?;
+        let (start, len) = text.split_once(',').unwrap_or((text, "1"));
+        Some((start.parse::<usize>().ok()?, len.parse::<usize>().ok()?))
+    };
+    let old = parse(b'-')?;
+    let new = parse(b'+')?;
+    (fields.next() == Some(b"@@")).then_some([old, new])
+}
+
+fn same_path_header(header: &[u8]) -> Option<OsString> {
+    // Identical paths have the same quoted length, including Git's a/ and b/ prefixes.
+    let (left, right) = header.split_at(header.len() / 2);
+    let right = right.strip_prefix(b" ")?;
+    if left == right {
+        return pathname(right, b"");
+    }
+    let old = pathname(left, b"a/")?;
+    let new = pathname(right, b"b/")?;
+    (old == new).then_some(new)
+}
+
+fn pathname(path: &[u8], prefix: &[u8]) -> Option<OsString> {
+    if path == b"/dev/null" {
+        return None;
+    }
+    let decoded;
+    let path = if let Some(quoted) = path.strip_prefix(b"\"") {
+        let mut buf = Vec::new();
+        let mut bytes = quoted.iter().copied();
+        loop {
+            match bytes.next()? {
+                b'"' => break,
+                b'\\' => buf.push(match bytes.next()? {
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    b'r' => b'\r',
+                    b'a' => 7,
+                    b'b' => 8,
+                    b'v' => 11,
+                    b'f' => 12,
+                    b'\\' => b'\\',
+                    b'"' => b'"',
+                    first @ b'0'..=b'3' => {
+                        let second = bytes.next()?;
+                        let third = bytes.next()?;
+                        if !(b'0'..=b'7').contains(&second) || !(b'0'..=b'7').contains(&third) {
+                            return None;
+                        }
+                        (first - b'0') * 64 + (second - b'0') * 8 + (third - b'0')
+                    }
+                    _ => return None,
+                }),
+                byte => buf.push(byte),
+            }
+        }
+        decoded = buf;
+        &decoded
+    } else {
+        path.strip_suffix(b"\t").unwrap_or(path)
+    };
+    let path = path.strip_prefix(prefix).unwrap_or(path);
+    (!path.is_empty() && !path.contains(&0)).then(|| OsString::from_vec(path.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn stat_jump_and_hunk_origins_preserve_git_path_bytes() {
+        let mut patch = Patch::default();
+        let input = b"commit 1234567890123456789012345678901234567890\n \"x\\377\" | 3 ++-\n\ndiff --git \"a/x\\377\" \"b/x\\377\"\n--- \"a/x\\377\"\n+++ \"b/x\\377\"\n@@ -2,2 +5,3 @@\n-old\n+new\n+details\n same\n\\ No newline at end of file";
+        for (row, line) in input.split(|&b| b == b'\n').enumerate() {
+            patch.read(row, line);
+        }
+        assert_eq!(patch.jump(1), Some(3));
+        let (oid, path, line) = patch.origin(7).unwrap();
+        assert!(oid.ends_with('^'));
+        assert_eq!((path.as_bytes(), line), (&b"x\xff"[..], 1));
+        assert_eq!(patch.origin(10).unwrap().2, 6);
+        assert!(patch.origin(11).is_none());
+    }
+}

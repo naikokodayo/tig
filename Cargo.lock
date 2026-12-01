@@ -2512,6 +2512,7 @@ dependencies = [
  "nsh-platform-tui",
  "ratatui",
  "signal-hook 0.4.6",
+ "unicode-width",
 ]
 
 [[package]]

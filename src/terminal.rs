@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod blob;
 mod browser;
+mod diff;
+mod pager;
 mod view;
 
 use self::{
