@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::git::Context;
 
+pub(crate) mod builtin;
 mod syntax;
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
