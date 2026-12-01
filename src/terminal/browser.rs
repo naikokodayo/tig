@@ -99,6 +99,9 @@ struct PaneState {
     segment: usize,
     top_segment: usize,
     history: Option<History>,
+    raw_history: history::RawHistory,
+    log_refs: std::collections::HashMap<Arc<str>, String>,
+    history_diff_refs: Option<String>,
     references: Option<references::References>,
     reference_history_revision: Option<OsString>,
     initial_history: bool,
@@ -146,6 +149,9 @@ impl PaneState {
             segment: 0,
             top_segment: 0,
             history: None,
+            raw_history: Default::default(),
+            log_refs: Default::default(),
+            history_diff_refs: None,
             references: None,
             reference_history_revision: None,
             initial_history: false,
@@ -164,6 +170,7 @@ impl PaneState {
         context: &Context,
         config: &Config,
         launch_args: &[OsString],
+        width: u16,
     ) -> io::Result<()> {
         let Source::Git { args, stdin } = &mut self.source else {
             return Ok(());
@@ -182,16 +189,28 @@ impl PaneState {
             .chain(launch_args.iter().cloned())
             .collect();
         if self.format == Format::History {
-            let (mut history, command) = History::command(options, &input, *stdin);
-            if options.refs {
-                history.decorations = references::history_decorations(context, config)?;
-            }
+            let (mut history, command) = History::command(options.clone(), &input, *stdin);
+            history.decorations = references::history_decorations(context, config)?;
             self.history = Some(history);
             *args = command;
         } else {
-            *args = history::log_command(options, &input);
+            *args = history::log_command(options, &input, width);
+            self.log_refs = references::history_decorations(context, config)?;
         }
         Ok(())
+    }
+
+    fn configure_raw_history(&mut self, config: &Config) {
+        let mut history = history::RawHistory::layout(config);
+        self.rows = self
+            .raw_history
+            .rows(&mut history)
+            .map(|(oid, text)| Row {
+                oid: Some(oid),
+                text,
+            })
+            .collect();
+        self.history = Some(history);
     }
 
     fn configure_display(&mut self, config: &Config, width: usize) {
@@ -229,7 +248,8 @@ impl PaneState {
             return;
         }
         self.ascii_ref_numbers =
-            self.references.is_some() && config.value(b"line-graphics") == Some(b"ascii");
+            (self.references.is_some() || self.history.is_some() || self.format == Format::Log)
+                && config.value(b"line-graphics") == Some(b"ascii");
         let wrap = matches!(
             self.format,
             Format::Text | Format::Diff | Format::Blob | Format::Log
@@ -240,20 +260,14 @@ impl PaneState {
             self.top_segment = 0;
         }
         let scope = format!("{}-view", self.label);
-        let column = config
-            .values(scope.as_bytes())
-            .iter()
-            .find_map(|value| value.strip_prefix(b"line-number:"));
-        let mut fields = column.unwrap_or(b"no").split(|&b| b == b',');
-        let default = matches!(fields.next(), Some(b"yes" | b"true" | b"1"));
-        let override_key = format!("{}-view-line-number-display", self.label);
-        self.number_interval = config.enabled(override_key.as_bytes(), default).then(|| {
-            fields
-                .find_map(|value| value.strip_prefix(b"interval="))
-                .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
-                .filter(|&value| value > 0)
-                .unwrap_or(5)
-        });
+        let number = |property| config.column(scope.as_bytes(), b"line-number", property);
+        self.number_interval =
+            matches!(number(b"display"), Some(b"yes" | b"true" | b"1")).then(|| {
+                number(b"interval")
+                    .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
+                    .filter(|&value| value > 0)
+                    .unwrap_or(5)
+            });
     }
 
     fn loading(&self) -> bool {
@@ -263,7 +277,12 @@ impl PaneState {
     fn line(&mut self, line: &[u8]) {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if let Some(history) = &mut self.history {
-            if let Some((oid, text)) = history.row(line) {
+            let row = if self.format == Format::Raw {
+                self.raw_history.line(line, history)
+            } else {
+                history.row(line)
+            };
+            if let Some((oid, text)) = row {
                 self.rows.push(Row {
                     oid: Some(oid),
                     text,
@@ -288,26 +307,25 @@ impl PaneState {
             Format::Tree | Format::Grep | Format::Blame => unreachable!("path view parser"),
             Format::History => unreachable!("history parser"),
             Format::Log => {
-                let oid = history::commit_in_log(bytes)
+                let commit = history::commit_in_log(bytes);
+                let oid = commit
+                    .clone()
                     .or_else(|| self.rows.last().and_then(|row| row.oid.clone()));
                 self.rows.push(Row {
                     oid,
                     text: line.into_owned(),
                 });
-            }
-            Format::Raw => {
-                if let Some(oid) = diff::commit(bytes) {
-                    self.rows.push(Row {
-                        oid: Some(oid.into()),
-                        text: String::new(),
-                    });
-                } else if let Some(subject) = line.strip_prefix("    ")
-                    && let Some(row) = self.rows.last_mut()
-                    && row.text.is_empty()
+                if let Some(oid) = commit
+                    && let Some(refs) = self.log_refs.get(&oid)
                 {
-                    row.text = subject.into();
+                    let text = format!("Refs: {}", History::ref_text(refs));
+                    self.rows.push(Row {
+                        oid: Some(oid),
+                        text,
+                    });
                 }
             }
+            Format::Raw => unreachable!("raw history parser"),
             Format::Diff | Format::Text | Format::Blob => {
                 if self.format != Format::Blob {
                     self.patch.read(self.rows.len(), bytes);
@@ -320,10 +338,16 @@ impl PaneState {
                         oid: None,
                         text: commit.into(),
                     });
-                    self.rows.push(Row {
-                        oid: None,
-                        text: format!("Refs: {}", diff::refs(refs)),
-                    });
+                    let refs = self
+                        .history_diff_refs
+                        .as_deref()
+                        .map_or_else(|| diff::refs(refs), str::to_owned);
+                    if !refs.is_empty() {
+                        self.rows.push(Row {
+                            oid: None,
+                            text: format!("Refs: {refs}"),
+                        });
+                    }
                 } else {
                     self.rows.push(Row {
                         oid: None,
@@ -382,6 +406,15 @@ impl PaneState {
         } else if !self.partial.is_empty() {
             self.batch(b"\n");
         }
+        if self.format == Format::Raw
+            && let Some(history) = &mut self.history
+            && let Some((oid, text)) = self.raw_history.finish(history)
+        {
+            self.rows.push(Row {
+                oid: Some(oid),
+                text,
+            });
+        }
         self.command = None;
         self.input = None;
         self.pending_oid = None;
@@ -429,24 +462,20 @@ impl PaneState {
 
     fn display_row(&self, i: usize) -> String {
         let row = &self.rows[i];
-        if let Some(history) = &self.history {
-            return clean(&history.display(i, &row.text), self.tab_size);
-        }
         if self.paths.is_some() {
             return self.display_path_row(i);
         }
         if self.label == "refs" {
             return self.display_ref_row(i);
         }
+        let text = self
+            .history
+            .as_ref()
+            .map_or(std::borrow::Cow::Borrowed(row.text.as_str()), |history| {
+                history.display(i, &row.text)
+            });
+        let text = clean(&text, self.tab_size);
         match &row.oid {
-            Some(oid) if self.format == Format::Raw => {
-                let marker = if i == self.position { '>' } else { ' ' };
-                format!(
-                    "{marker} {} {}",
-                    oid.get(..7).unwrap_or(oid),
-                    clean(&row.text, self.tab_size)
-                )
-            }
             _ if self.number_interval.is_some() => {
                 let number = i + 1;
                 let width = self.rows.len().to_string().len().clamp(3, 9);
@@ -456,12 +485,9 @@ impl PaneState {
                     String::new()
                 };
                 let divider = if self.ascii_ref_numbers { '|' } else { '│' };
-                format!(
-                    "{number:>width$}{divider} {}",
-                    clean(&row.text, self.tab_size)
-                )
+                format!("{number:>width$}{divider} {}", text)
             }
-            _ => clean(&row.text, self.tab_size),
+            _ => text,
         }
     }
 
@@ -753,9 +779,13 @@ impl Browser {
         let focus = usize::from(format == Format::Diff);
         let mut pane = PaneState::new(label, format, source);
         pane.paths = paths::View::initial(format, &launch.args);
-        pane.configure_history(&context, &config, &history_args)?;
+        pane.configure_history(&context, &config, &history_args, viewport.width)?;
+        if format == Format::Raw {
+            pane.configure_raw_history(&config);
+        }
         pane.initial_history = format == Format::History;
         pane.pending_line = launch.initial_line;
+        pane.center_selection = format == Format::Log && launch.initial_line.is_some();
         pane.center_diff_selection = format == Format::Diff && launch.initial_line.is_some();
         let (sender, events) = sync_channel(8);
         let mut app = Self {
@@ -1113,7 +1143,16 @@ impl Browser {
                 return Ok(());
             }
             let oid = oid.to_owned();
+            let resize_log = pane.format == Format::Log
+                && self.panes[1].is_none()
+                && self.split_areas(self.viewport)[0].width != self.viewport.width;
             self.open_diff_at(&oid, focus)?;
+            if resize_log {
+                let focus = std::mem::replace(&mut self.focus, 0);
+                let result = self.refresh();
+                self.focus = focus;
+                result?;
+            }
         } else if self.linked_oid.is_some()
             && self.panes[0]
                 .as_ref()
@@ -1155,6 +1194,16 @@ impl Browser {
             self.context.command(args, false)
         };
         let mut pane = PaneState::new("diff", Format::Diff, source);
+        pane.history_diff_refs = self.panes[0]
+            .as_ref()
+            .filter(|pane| pane.format == Format::History)
+            .and_then(|pane| pane.history.as_ref())
+            .map(|history| {
+                history
+                    .decorations
+                    .get(oid)
+                    .map_or_else(String::new, |refs| History::ref_text(refs))
+            });
         pane.diff_revision = Some(oid.into());
         self.panes[1] = None;
         self.previous_detail = None;
@@ -1203,7 +1252,7 @@ impl Browser {
             if pane.reference_history_revision.is_some() {
                 pane.configure_reference_history(&self.context, &self.config)?;
             } else {
-                pane.configure_history(&self.context, &self.config, &self.history_args)?;
+                pane.configure_history(&self.context, &self.config, &self.history_args, width)?;
             }
             if pane.format == Format::Diff {
                 pane.source = reference_diff.unwrap_or_else(|| {
@@ -1271,7 +1320,12 @@ impl Browser {
         if current.format != format {
             let label = if format == Format::Log { "log" } else { "main" };
             let mut pane = PaneState::new(label, format, git_source(&[], Vec::new(), false));
-            pane.configure_history(&self.context, &self.config, &self.history_args)?;
+            pane.configure_history(
+                &self.context,
+                &self.config,
+                &self.history_args,
+                self.viewport.width,
+            )?;
             if let Source::Git { args, .. } = &pane.source {
                 pane.command = Some(self.start(self.context.command(args, false))?);
             }
@@ -1640,12 +1694,13 @@ mod tests {
         pane.pending_oid = Some(second.clone());
         pane.pending_line = Some(0);
         pane.batch(
-            format!("{first}\0\0>\0\0Author\0immediate\n{second}\0\0>\0\0Author\0caf").as_bytes(),
+            format!("{first}\0\0>\0\0Author\0\0\0\0immediate\n{second}\0\0>\0\0Author\0\0\0\0caf")
+                .as_bytes(),
         );
         pane.batch(b"\xc3");
         assert_eq!(pane.selected_oid(), Some(first.as_str()));
         pane.batch(b"\xa9\r");
-        pane.batch(format!("\n{third}\0\0>\0\0Author\0").as_bytes());
+        pane.batch(format!("\n{third}\0\0>\0\0Author\0\0\0\0").as_bytes());
         pane.batch(b"\xff");
         assert_eq!(pane.selected_oid(), Some(second.as_str()));
         assert!(pane.rows[1].text.ends_with("café"));

@@ -419,7 +419,67 @@ impl Browser {
                         pane.sort_tree(option == b"sort-field");
                         return Ok(false);
                     }
-                    let (key, value) = if option == b"line-number" {
+                    if option == b"log-options" && pane.format == Format::Log {
+                        let old = self.config.values(option);
+                        let toggles = &args[2..];
+                        let values = if toggles.iter().all(|arg| old.contains(arg)) {
+                            old.iter()
+                                .filter(|arg| !toggles.is_empty() && !toggles.contains(arg))
+                                .cloned()
+                                .collect()
+                        } else {
+                            toggles.to_vec()
+                        };
+                        let mut assignment = vec![b"set".to_vec(), option.clone(), b"=".to_vec()];
+                        assignment.extend(values);
+                        self.config.set(&mut assignment);
+                        self.refresh_for_setting(option)?;
+                        return Ok(false);
+                    }
+                    let (key, value) = if pane.label == "main"
+                        && matches!(
+                            option.as_slice(),
+                            b"date" | b"date-local" | b"commit-title-refs" | b"commit-title-graph"
+                        ) {
+                        let (column, property, fallback) = match option.as_slice() {
+                            b"date" => (
+                                b"date".as_slice(),
+                                b"display".as_slice(),
+                                b"default".as_slice(),
+                            ),
+                            b"date-local" => {
+                                (b"date".as_slice(), b"local".as_slice(), b"no".as_slice())
+                            }
+                            b"commit-title-refs" => (
+                                b"commit-title".as_slice(),
+                                b"refs".as_slice(),
+                                b"yes".as_slice(),
+                            ),
+                            _ => (
+                                b"commit-title".as_slice(),
+                                b"graph".as_slice(),
+                                b"v2".as_slice(),
+                            ),
+                        };
+                        let current = self
+                            .config
+                            .column(b"main-view", column, property)
+                            .unwrap_or(fallback);
+                        let value: &[u8] = match (option.as_slice(), current) {
+                            (b"date", b"default" | b"yes") => b"relative",
+                            (b"date", b"relative") => b"relative-compact",
+                            (b"date", b"relative-compact") => b"custom",
+                            (b"date", b"custom") => b"no",
+                            (b"date", _) => b"default",
+                            (b"commit-title-graph", b"yes" | b"true" | b"v2") => b"v1",
+                            (_, b"yes" | b"true" | b"1" | b"v1") => b"no",
+                            _ => b"yes",
+                        };
+                        (
+                            [b"main-view-".as_slice(), column, b"-", property].concat(),
+                            value.to_vec(),
+                        )
+                    } else if option == b"line-number" {
                         let pane = self.panes[self.focus].as_mut().unwrap();
                         pane.configure_display(&self.config, usize::from(area.width));
                         let value: &[u8] = if pane.number_interval.is_some() {
@@ -467,8 +527,8 @@ impl Browser {
                         (option.clone(), value)
                     };
                     self.config
-                        .set(&mut [b"set".to_vec(), key, b"=".to_vec(), value]);
-                    self.refresh_for_setting(option)?;
+                        .set(&mut [b"set".to_vec(), key.clone(), b"=".to_vec(), value]);
+                    self.refresh_for_setting(&key)?;
                 }
                 return Ok(false);
             }
@@ -508,6 +568,19 @@ impl Browser {
                 return Ok(false);
             }
             _ => {
+                let pane = self.panes[self.focus].as_ref().unwrap();
+                if pane.label == "main"
+                    && (4..=64).contains(&name.len())
+                    && name.iter().all(u8::is_ascii_hexdigit)
+                    && let Some(index) = pane.rows.iter().position(|row| {
+                        row.oid
+                            .as_deref()
+                            .is_some_and(|oid| oid.as_bytes().starts_with(name))
+                    })
+                {
+                    self.select(index, area)?;
+                    return Ok(false);
+                }
                 if let Ok(line) = std::str::from_utf8(name).unwrap_or("").parse::<usize>() {
                     self.panes[self.focus].as_mut().unwrap().center_selection =
                         self.panes[self.focus].as_ref().unwrap().paths.is_some();
@@ -522,6 +595,13 @@ impl Browser {
 
     fn refresh_for_setting(&mut self, option: &[u8]) -> io::Result<()> {
         let pane = self.panes[self.focus].as_ref().unwrap();
+        if pane.format == Format::Raw && option.starts_with(b"main-view-") {
+            self.panes[self.focus]
+                .as_mut()
+                .unwrap()
+                .configure_raw_history(&self.config);
+            return Ok(());
+        }
         if pane.label == "status"
             && matches!(
                 option,
@@ -548,6 +628,7 @@ impl Browser {
                     | b"main-view"
                     | b"log-view"
                     | b"line-graphics"
+                    | b"reference-format"
             ) || option.starts_with(b"main-view-")
                 || option.starts_with(b"log-view-"))
         {
@@ -1007,17 +1088,7 @@ impl Browser {
                 let width = usize::from(areas[i].width.saturating_sub(separator));
                 pane.configure_display(&self.config, width);
                 pane.align_viewport(width, height);
-                if pane.format == Format::Raw {
-                    panes[i].extend(
-                        pane.rows
-                            .iter()
-                            .skip(pane.top)
-                            .take(height)
-                            .map(|row| clean(&row.text, self.config.tab_size())),
-                    );
-                } else {
-                    panes[i].extend(pane.visible_rows(width, height).map(|(_, text)| text));
-                }
+                panes[i].extend(pane.visible_rows(width, height).map(|(_, text)| text));
                 panes[i].resize(height, String::new());
                 if pane.label == "help" {
                     panes[i].push(pane.help_title(areas[i].width, height));

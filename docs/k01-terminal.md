@@ -46,3 +46,13 @@ tree、grep 和 refs 读取 C03 的列顺序、显示状态、`width` 和 `maxwi
 - Rust 单测 29 条、C03 冒烟和 K01 的 8 个配对真实 PTY 会话通过。24 列 PTY 的 `界é🚑` 行现在与 C 一样在 tab 处扩展 6 个空格。窄窗末行选择、色深和 termios 恢复通过。
 
 沿用上文构建和冻结脚本命令。证据目录为 `/tmp/tig-k01-follow.um1XtT`，其中 `c` 与 `delivery` 保存冻结脚本结果，`delivery-pty` 保存屏幕与原始 PTY 字节。原脚本和断言未修改。
+
+## R01 生产合并复验
+
+合并父提交依次为 `dd7f4dcf726b007a7233cb0e10835a10be775785` 和 `e427535aa06a81b6a25ec5792332197a8b46ac54`。保留 R01 的 raw 历史重排、主历史分列与请求处理，以及 K01 的视口列宽和按字节 tab。复核了自动合入的引用装饰、关联历史和导出接点。
+
+- macOS 26.6 arm64 用 Rust 1.97.0 离线执行 `cargo test --locked --offline --release --target aarch64-apple-darwin` 和同参数的 `cargo build`。29 条单测和 8 个配对 K01 PTY 会话通过。
+- 冻结 Cyrillic blob 的五行正文与 C 逐字节相同。tree、grep 和 refs 的 38 条 width 断言全过，另有 8 条主历史 stderr 断言通过。剩余 8 条主历史屏幕断言归 R01。独立的 `refs/default` 两条通过。
+- R01 的 11 个冻结脚本在两侧各通过 36 条断言，comment/search 的九份屏幕逐字节一致。图工具两侧各通过 23 条断言，ASan 专属脚本按原规则跳过。
+
+复验目录为 `/tmp/tig-k01-r01-merge.MiWLm3`，保存两侧 TSV、冻结测试树、运行命令、构建日志及配对 PTY。Rust 发布产物 `tig` SHA-256 为 `95a1a7bb52afc52b3491f9b8286096c7994ecfa08954b8e961fb2774a93619f0`，`test-graph` 为 `50c99993a64e902fcbb3d56b90ca8f599062818c6d5b29f44475078c782f3239`。

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod columns;
+
 use super::cells;
 use crate::{
     config::Config,
@@ -29,15 +31,20 @@ impl Order {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct HistoryOptions {
     pub graph: Mode,
     pub ascii: bool,
     pub mailmap: bool,
     pub order: Order,
-    date: bool,
+    date: Box<[u8]>,
+    date_local: bool,
+    date_format: String,
     author_date: bool,
-    author: bool,
+    author: Box<[u8]>,
+    author_width: usize,
+    committer: Box<[u8]>,
+    committer_width: usize,
     id: bool,
     pub(super) refs: bool,
     utf8: bool,
@@ -50,9 +57,14 @@ impl Default for HistoryOptions {
             ascii: false,
             mailmap: true,
             order: Order::Auto,
-            date: true,
+            date: b"default".as_slice().into(),
+            date_local: false,
+            date_format: String::new(),
             author_date: false,
-            author: true,
+            author: b"full".as_slice().into(),
+            author_width: 0,
+            committer: b"no".as_slice().into(),
+            committer_width: 0,
             id: false,
             refs: true,
             utf8: false,
@@ -79,12 +91,24 @@ impl HistoryOptions {
         let column = |name, property| config.column(b"main-view", name, property);
         let disabled =
             |option: Option<&[u8]>| matches!(option, Some(b"no" | b"false" | b"off" | b"0"));
-        options.date = !disabled(column(b"date", b"display"));
+        options.date = column(b"date", b"display").unwrap_or(b"default").into();
+        options.date_local = matches!(column(b"date", b"local"), Some(b"yes" | b"true" | b"1"));
+        options.date_format =
+            String::from_utf8_lossy(column(b"date", b"format").unwrap_or_default()).into_owned();
         options.author_date = matches!(
             column(b"date", b"use-author"),
             Some(b"yes" | b"true" | b"1")
         );
-        options.author = !disabled(column(b"author", b"display"));
+        let width = |name| {
+            column(name, b"width")
+                .and_then(|n| std::str::from_utf8(n).ok()?.parse::<usize>().ok())
+                .unwrap_or(0)
+                .min(1024)
+        };
+        options.author = column(b"author", b"display").unwrap_or(b"full").into();
+        options.author_width = width(b"author");
+        options.committer = column(b"committer", b"display").unwrap_or(b"no").into();
+        options.committer_width = width(b"committer");
         options.id = matches!(
             column(b"id", b"display"),
             Some(b"" | b"yes" | b"true" | b"1")
@@ -113,8 +137,8 @@ impl HistoryOptions {
 pub(super) struct History {
     options: HistoryOptions,
     graph: Graph,
-    author_columns: Vec<(usize, usize)>,
-    author_width: usize,
+    columns: Vec<[(usize, usize); 3]>,
+    widths: [usize; 3],
     pub(super) decorations: HashMap<Arc<str>, String>,
 }
 
@@ -125,57 +149,148 @@ impl History {
         forward: bool,
     ) -> (Self, Vec<OsString>) {
         let (options, mut command, mut revisions, paths) = start(options, args, true);
-        let author = if options.mailmap { "%aN" } else { "%an" };
-        let date = if options.author_date { "%ai" } else { "%ci" };
+        let needs_email = |mode: &[u8]| matches!(mode, b"email" | b"email-user");
+        let needs_name = |mode: &[u8]| {
+            !matches!(
+                mode,
+                b"no" | b"false" | b"off" | b"0" | b"email" | b"email-user"
+            )
+        };
+        let author = if !needs_name(&options.author) {
+            ""
+        } else if options.mailmap {
+            "%aN"
+        } else {
+            "%an"
+        };
+        let email = if !needs_email(&options.author) {
+            ""
+        } else if options.mailmap {
+            "%aE"
+        } else {
+            "%ae"
+        };
+        let committer = if !needs_name(&options.committer) {
+            ""
+        } else if options.mailmap {
+            "%cN"
+        } else {
+            "%cn"
+        };
+        let committer_email = if !needs_email(&options.committer) {
+            ""
+        } else if options.mailmap {
+            "%cE"
+        } else {
+            "%ce"
+        };
+        let needs_epoch = options.date_local
+            || matches!(
+                options.date.as_ref(),
+                b"custom" | b"relative" | b"relative-compact"
+            );
+        let date = match (options.author_date, needs_epoch) {
+            (true, true) => "%at %ai",
+            (true, false) => "%ai",
+            (false, true) => "%ct %ci",
+            (false, false) => "%ci",
+        };
         // stdin revisions use Git's own line protocol on the inherited pipe.
         if forward && !revisions.iter().any(|arg| arg == "--stdin") {
             revisions.push("--stdin".into());
         }
         // --parents makes Git rewrite parents when a pathspec simplifies history.
         command.push("--parents".into());
-        command.push(format!("--format=%H%x00%P%x00%m%x00{date}%x00{author}%x00%s").into());
+        command.push(format!("--format=%H%x00%P%x00%m%x00{date}%x00{author}%x00{email}%x00{committer}%x00{committer_email}%x00%s").into());
         command.append(&mut revisions);
         command.extend_from_slice(paths);
-        (
-            Self {
-                graph: Graph::new(options.graph),
-                options,
-                author_columns: Vec::new(),
-                author_width: 0,
-                decorations: HashMap::new(),
-            },
-            command,
-        )
+        (Self::new(options), command)
+    }
+
+    pub(super) fn ref_text(refs: &str) -> String {
+        refs.split_ascii_whitespace().collect::<Vec<_>>().join(", ")
+    }
+
+    fn new(options: HistoryOptions) -> Self {
+        let widths = [0, options.author_width, options.committer_width];
+        Self {
+            graph: Graph::new(options.graph),
+            options,
+            columns: Vec::new(),
+            widths,
+            decorations: HashMap::new(),
+        }
     }
 
     pub(super) fn row(&mut self, line: &[u8]) -> Option<(Arc<str>, String)> {
-        let mut fields = line.splitn(6, |&byte| byte == 0);
+        let mut fields = line.splitn(9, |&byte| byte == 0);
         let oid = oid(fields.next()?)?;
         let parents = fields.next()?;
         let mark = fields.next()?;
         let date = String::from_utf8_lossy(fields.next()?);
         let author = String::from_utf8_lossy(fields.next()?);
+        let email = String::from_utf8_lossy(fields.next()?);
+        let committer = String::from_utf8_lossy(fields.next()?);
+        let committer_email = String::from_utf8_lossy(fields.next()?);
         let subject = String::from_utf8_lossy(fields.next()?);
         let mut text = String::with_capacity(date.len() + author.len() + subject.len() + 8);
         if self.options.id {
             text.push_str(&oid[..7]);
             text.push(' ');
         }
-        if self.options.date {
-            // Git's ISO form carries the original offset. Tig's default column omits seconds.
-            if let (Some(minutes), Some(zone)) = (date.get(..16), date.get(19..)) {
-                text.push_str(minutes);
-                text.push_str(zone);
+        let disabled = |mode: &[u8]| matches!(mode, b"no" | b"false" | b"off" | b"0");
+        let mut positions = [(0, 0); 3];
+        if !disabled(&self.options.date) {
+            let date = columns::date(
+                &self.options.date,
+                self.options.date_local,
+                &self.options.date_format,
+                &date,
+            );
+            let date_start = text.len();
+            positions[0] = (
+                if self.options.date.as_ref() == b"relative" {
+                    date_start
+                } else {
+                    date_start + date.len()
+                },
+                cells::width(&date),
+            );
+            text.push_str(&date);
+            text.push(' ');
+        }
+        for (column, mode, name, email, width) in [
+            (
+                1,
+                &self.options.author,
+                &author,
+                &email,
+                self.options.author_width,
+            ),
+            (
+                2,
+                &self.options.committer,
+                &committer,
+                &committer_email,
+                self.options.committer_width,
+            ),
+        ] {
+            if !disabled(mode) {
+                let name = columns::author(mode, name, email);
+                let name = if width > 0 {
+                    cells::truncate(&name, width)
+                } else {
+                    &name
+                };
+                text.push_str(name);
+                positions[column] = (text.len(), cells::width(name));
                 text.push(' ');
             }
         }
-        if self.options.author {
-            text.push_str(&author);
-            let width = cells::width(&author);
-            self.author_width = self.author_width.max(width);
-            self.author_columns.push((text.len(), width));
-            text.push(' ');
+        for (width, (_, measured)) in self.widths.iter_mut().zip(positions) {
+            *width = (*width).max(measured);
         }
+        self.columns.push(positions);
         if self.options.graph != Mode::Off {
             let parents: Vec<_> = parents
                 .split(|&byte| byte == b' ')
@@ -199,7 +314,9 @@ impl History {
             }
             text.push(' ');
         }
-        if let Some(refs) = self.decorations.get(&oid) {
+        if self.options.refs
+            && let Some(refs) = self.decorations.get(&oid)
+        {
             text.push_str(refs);
         }
         text.push_str(&subject);
@@ -207,21 +324,39 @@ impl History {
     }
 
     pub(super) fn display<'a>(&self, index: usize, text: &'a str) -> Cow<'a, str> {
-        if let Some(&(end, width)) = self.author_columns.get(index)
-            && width < self.author_width
-        {
-            let (prefix, suffix) = text.split_at(end);
-            let padding = self.author_width - width;
-            Cow::Owned(format!("{prefix}{:padding$}{suffix}", ""))
-        } else {
-            Cow::Borrowed(text)
+        let Some(positions) = self.columns.get(index) else {
+            return Cow::Borrowed(text);
+        };
+        let mut result = String::new();
+        let mut offset = 0;
+        for (column, &(index, width)) in positions.iter().enumerate() {
+            let padding = self.widths[column].saturating_sub(width);
+            if padding > 0 && index >= offset {
+                result.push_str(&text[offset..index]);
+                result.extend(std::iter::repeat_n(' ', padding));
+                offset = index;
+            }
         }
+        if result.is_empty() {
+            return Cow::Borrowed(text);
+        }
+        result.push_str(&text[offset..]);
+        Cow::Owned(result)
     }
 }
 
-pub(super) fn log_command(options: HistoryOptions, args: &[OsString]) -> Vec<OsString> {
+pub(super) fn log_command(options: HistoryOptions, args: &[OsString], width: u16) -> Vec<OsString> {
     let (_, mut command, revisions, paths) = start(options, args, false);
-    command.extend(revisions);
+    command.push("--pretty=medium".into());
+    command.extend(revisions.into_iter().map(|argument| {
+        if argument == "--submodule" {
+            "--submodule=log".into()
+        } else if argument == "--stat" {
+            format!("--stat={width}").into()
+        } else {
+            argument
+        }
+    }));
     command.extend_from_slice(paths);
     command
 }
@@ -338,7 +473,7 @@ mod tests {
         let oid = "a".repeat(40);
         let fields = |author: &str| {
             let date = "2010-04-07 05:37:40 -0500";
-            format!("{oid}\0{oid}\0>\0{date}\0{author}\0Subject")
+            format!("{oid}\0{oid}\0>\0{date}\0{author}\0\0\0\0Subject")
         };
         history
             .decorations
@@ -367,5 +502,105 @@ mod tests {
         );
         let message = format!("    * commit {oid}");
         assert_eq!(commit_in_log(message.as_bytes()), None);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RawHistory {
+    records: Vec<RawCommit>,
+    pending: Option<RawCommit>,
+}
+
+struct RawCommit {
+    oid: String,
+    author: Vec<u8>,
+    committer: Vec<u8>,
+    subject: Vec<u8>,
+}
+
+impl RawCommit {
+    fn row(&self, history: &mut History) -> Option<(Arc<str>, String)> {
+        fn ident(line: &[u8]) -> [&[u8]; 3] {
+            let Some(end) = line.iter().rposition(|&byte| byte == b'>') else {
+                return [b"", b"", b""];
+            };
+            let Some(start) = line[..end].iter().rposition(|&byte| byte == b'<') else {
+                return [b"", b"", b""];
+            };
+            [
+                line[..start].trim_ascii_end(),
+                &line[start + 1..end],
+                line[end + 1..].trim_ascii(),
+            ]
+        }
+        let [author, email, author_date] = ident(&self.author);
+        let [committer, committer_email, commit_date] = ident(&self.committer);
+        let date = if history.options.author_date {
+            author_date
+        } else {
+            commit_date
+        };
+        let record = [
+            self.oid.as_bytes(),
+            b"",
+            b"",
+            date,
+            author,
+            email,
+            committer,
+            committer_email,
+            &self.subject,
+        ]
+        .join(&0);
+        history.row(&record)
+    }
+}
+
+impl RawHistory {
+    pub(super) fn line(
+        &mut self,
+        line: &[u8],
+        history: &mut History,
+    ) -> Option<(Arc<str>, String)> {
+        if let Some(oid) = super::diff::commit(line) {
+            let previous = self.finish(history);
+            self.pending = Some(RawCommit {
+                oid: oid.into(),
+                author: Vec::new(),
+                committer: Vec::new(),
+                subject: Vec::new(),
+            });
+            return previous;
+        }
+        let pending = self.pending.as_mut()?;
+        if let Some(author) = line.strip_prefix(b"author ") {
+            pending.author = author.into();
+        } else if let Some(committer) = line.strip_prefix(b"committer ") {
+            pending.committer = committer.into();
+        } else if let Some(subject) = line
+            .strip_prefix(b"    ")
+            .filter(|subject| !subject.is_empty())
+        {
+            pending.subject = subject.into();
+            return self.finish(history);
+        }
+        None
+    }
+
+    pub(super) fn finish(&mut self, history: &mut History) -> Option<(Arc<str>, String)> {
+        let record = self.pending.take()?;
+        let row = record.row(history);
+        self.records.push(record);
+        row
+    }
+
+    pub(super) fn layout(config: &Config) -> History {
+        let mut options = HistoryOptions::from_config(config);
+        options.graph = Mode::Off;
+        History::new(options)
+    }
+
+    pub(super) fn rows(&self, history: &mut History) -> impl Iterator<Item = (Arc<str>, String)> {
+        self.records.iter().filter_map(|record| record.row(history))
     }
 }
