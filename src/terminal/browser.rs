@@ -76,7 +76,7 @@ struct PaneState {
     partial: Vec<u8>,
     patch: Patch,
     diff_revision: Option<String>,
-    pending_patch_line: Option<(String, OsString, usize, usize)>,
+    pending_patch_line: Option<(OsString, usize, usize)>,
     blob_path: Option<OsString>,
     blob_origin: Option<(Option<String>, OsString)>,
     number_interval: Option<usize>,
@@ -94,6 +94,7 @@ struct PaneState {
     position: usize,
     top: usize,
     pending_line: Option<usize>,
+    center_diff_selection: bool,
     pending_oid: Option<String>,
     status: Option<String>,
 }
@@ -131,6 +132,7 @@ impl PaneState {
             position: 0,
             top: 0,
             pending_line: None,
+            center_diff_selection: false,
             pending_oid: None,
             status: None,
         }
@@ -313,8 +315,10 @@ impl PaneState {
         if let Some(line) = self.pending_line.take() {
             self.position = line.min(self.rows.len().saturating_sub(1));
         }
-        if let Some((revision, path, line, offset)) = self.pending_patch_line.take()
-            && let Some(row) = self.patch.find_line(&revision, &path, line)
+        if let Some((path, line, offset)) = self.pending_patch_line.take()
+            && let Some(row) = self.patch.restore_row(&path, line, self.rows.len(), |row| {
+                Patch::is_deleted(&self.rows[row].text)
+            })
         {
             self.position = row;
             self.top = row.saturating_sub(offset);
@@ -415,7 +419,18 @@ impl PaneState {
         }
     }
 
+    fn center_on_diff_selection(&mut self, height: usize) {
+        if self.position < self.top || self.position >= self.top.saturating_add(height) {
+            self.top = self.position.saturating_sub(height / 2);
+            self.top_segment = 0;
+        }
+    }
+
     fn align_viewport(&mut self, width: usize, visible: usize) {
+        if self.center_diff_selection && visible > 0 && self.pending_line.is_none() {
+            self.center_diff_selection = false;
+            self.center_on_diff_selection(visible);
+        }
         if std::mem::take(&mut self.center_reference) && self.rows.len() > visible {
             self.top = self.position.saturating_sub(visible.saturating_sub(1) / 2);
         }
@@ -548,6 +563,7 @@ pub(super) struct Browser {
     sender: SyncSender<ReadEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
     next_id: u64,
+    viewport: Rect,
     pub(super) config: Config,
     launch_args: Vec<OsString>,
     command_keys: Vec<ratatui::crossterm::event::KeyEvent>,
@@ -575,6 +591,7 @@ impl Browser {
         context: Context,
         wake: Arc<dyn Fn() + Send + Sync>,
         config: Config,
+        viewport: Rect,
     ) -> io::Result<Self> {
         if matches!(launch.stdin, StdinRoute::Raw | StdinRoute::Diff)
             && context.discover()?.is_none()
@@ -622,7 +639,7 @@ impl Browser {
             (View::Diff, _) => (
                 "diff",
                 Format::Diff,
-                Self::diff_source(&config, None, &launch.args, forward),
+                Self::diff_source(&config, None, &launch.args, forward, viewport.width),
             ),
             (View::Grep, _) => ("grep", Format::Grep, paths::grep_source(&launch.args)),
             (View::Blame, _) => (
@@ -643,6 +660,7 @@ impl Browser {
         pane.configure_history(&config, &history_args);
         pane.initial_history = format == Format::History;
         pane.pending_line = launch.initial_line;
+        pane.center_diff_selection = format == Format::Diff && launch.initial_line.is_some();
         let (sender, events) = sync_channel(8);
         let mut app = Self {
             panes: [None, None],
@@ -656,6 +674,7 @@ impl Browser {
             sender,
             wake,
             next_id: 0,
+            viewport,
             config,
             launch_args,
             command_keys: Vec::new(),
@@ -833,7 +852,13 @@ impl Browser {
         Ok(changed)
     }
 
-    fn diff_source(config: &Config, oid: Option<&str>, extra: &[OsString], stdin: bool) -> Source {
+    fn diff_source(
+        config: &Config,
+        oid: Option<&str>,
+        extra: &[OsString],
+        stdin: bool,
+        width: u16,
+    ) -> Source {
         let mailmap = if HistoryOptions::from_config(config).mailmap {
             "--use-mailmap"
         } else {
@@ -851,7 +876,7 @@ impl Browser {
         let args = SHOW_ARGS
             .iter()
             .map(OsString::from)
-            .chain([mailmap.into()])
+            .chain([format!("--stat={width}").into(), mailmap.into()])
             .chain(context)
             .chain(options);
         let args = if let Some(oid) = oid {
@@ -932,13 +957,19 @@ impl Browser {
         if !focus && self.linked_oid.as_deref() == Some(oid) {
             return Ok(());
         }
+        let width = if self.panes[0].is_some() && (!self.zoom || focus) {
+            let [parent, child] = self.split_areas(self.viewport);
+            child.width.saturating_sub(u16::from(child.x > parent.x))
+        } else {
+            self.viewport.width
+        };
         let source = if let Some(view) = self.panes[0]
             .as_ref()
             .and_then(|pane| pane.references.as_ref())
         {
             self.reference_diff_source(view.kind, oid)
         } else {
-            Self::diff_source(&self.config, Some(oid), &self.launch_args, false)
+            Self::diff_source(&self.config, Some(oid), &self.launch_args, false, width)
         };
         let Source::Git { args, .. } = &source else {
             unreachable!()
@@ -985,6 +1016,10 @@ impl Browser {
                     .and_then(|pane| pane.diff_revision.as_deref()),
             )
             .map(|(kind, oid)| self.reference_diff_source(kind, oid));
+        let areas = self.areas(self.viewport);
+        let width = areas[self.focus]
+            .width
+            .saturating_sub(u16::from(self.focus == 1 && areas[1].x > areas[0].x));
         let pane = self.panes[self.focus].as_mut().unwrap();
         if matches!(pane.source, Source::Status) {
             return self.refresh_status_view();
@@ -1005,6 +1040,7 @@ impl Browser {
                         pane.diff_revision.as_deref(),
                         &self.launch_args,
                         false,
+                        width,
                     )
                 });
             }
@@ -1022,14 +1058,10 @@ impl Browser {
                 pane.selected_oid().map(str::to_owned)
             };
             pane.pending_line = Some(pane.position);
-            pane.pending_patch_line = pane.patch.origin(pane.position).map(|(oid, path, line)| {
-                (
-                    oid,
-                    path.clone(),
-                    line,
-                    pane.position.saturating_sub(pane.top),
-                )
-            });
+            pane.pending_patch_line = pane
+                .patch
+                .reload_anchor(pane.position, |row| Patch::is_deleted(&pane.rows[row].text))
+                .map(|(path, line)| (path, line, pane.position.saturating_sub(pane.top)));
             pane.command = None;
             pane.position = 0;
             pane.segment = 0;
@@ -1238,6 +1270,10 @@ impl Browser {
             panes[self.focus] = area;
             return panes;
         }
+        self.split_areas(area)
+    }
+
+    fn split_areas(&self, area: Rect) -> [Rect; 2] {
         let vertical = match self.config.value(b"vertical-split") {
             Some(b"vertical") => true,
             Some(b"horizontal" | b"no") => false,
@@ -1274,6 +1310,7 @@ impl Browser {
     }
 
     pub(super) fn update(&mut self, views: &mut [AppView; 2], area: Rect) -> io::Result<()> {
+        self.viewport = area;
         let areas = self.areas(area);
         for (i, ((pane, view), area)) in self.panes.iter_mut().zip(views).zip(areas).enumerate() {
             if let Some(pane) = pane

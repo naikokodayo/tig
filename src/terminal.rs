@@ -169,7 +169,24 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
     };
     let context_path = context.cwd.clone();
     let colors = if display { cells::color_count(fd) } else { 0 };
-    let mut app = Browser::new(launch, context, wake, config)?;
+    let mut screen = Screen {
+        terminal: Terminal::new(CrosstermBackend::new(tty))?,
+        fd,
+        saved: None,
+        display,
+    };
+    let size_for = |screen: &Screen| -> io::Result<ratatui::layout::Size> {
+        let mut size = screen.terminal.size()?;
+        if !display {
+            size.width = screen_dimension("COLUMNS", size.width, 80);
+            size.height = screen_dimension("LINES", size.height, 24);
+        }
+        Ok(size)
+    };
+    let mut size = size_for(&screen)?;
+    let viewport =
+        |size: ratatui::layout::Size| ratatui::layout::Rect::new(0, 0, size.width, size.height);
+    let mut app = Browser::new(launch, context, wake, config, viewport(size))?;
 
     // Crossterm reads keyboard events from the controlling terminal.
     let input = OpenOptions::new()
@@ -206,24 +223,8 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
         view.load(Root::of::<Pane>())?;
     }
 
-    let mut screen = Screen {
-        terminal: Terminal::new(CrosstermBackend::new(tty))?,
-        fd,
-        saved: None,
-        display,
-    };
     screen.enter()?;
-    let size_for = |screen: &Screen| -> io::Result<ratatui::layout::Size> {
-        let mut size = screen.terminal.size()?;
-        if !display {
-            size.width = screen_dimension("COLUMNS", size.width, 80);
-            size.height = screen_dimension("LINES", size.height, 24);
-        }
-        Ok(size)
-    };
-    let mut size = size_for(&screen)?;
-    let viewport =
-        |size: ratatui::layout::Size| ratatui::layout::Rect::new(0, 0, size.width, size.height);
+    size = size_for(&screen)?;
     app.update(&mut views, viewport(size))?;
     let mut dirty = !app.loading();
     let mut frame_due = None;
