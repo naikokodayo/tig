@@ -21,14 +21,26 @@ fn command(program: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
-fn log_status(cmd: &mut Command, path: &Path) -> io::Result<ExitStatus> {
+fn log_status_with_input(
+    cmd: &mut Command,
+    path: &Path,
+    keep_input_open: bool,
+) -> io::Result<ExitStatus> {
     let mut log = File::create(path)?;
     writeln!(log, "{cmd:?}")?;
-    let status = cmd
-        .stdin(Stdio::null())
+    let mut child = cmd
+        .stdin(if keep_input_open {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?)
-        .status()?;
+        .spawn()?;
+    // macOS script sends Ctrl-D to the PTY when its input closes.
+    let input = child.stdin.take();
+    let status = child.wait()?;
+    drop(input);
     writeln!(log, "\nexit: {status}")?;
     Ok(status)
 }
@@ -154,6 +166,7 @@ fn run_suite(
     name: &str,
     candidate: Option<&Path>,
     graph: Option<&Path>,
+    keep_input_open: bool,
 ) -> io::Result<ExitStatus> {
     let home = root.join(format!("{name}-home"));
     fs::create_dir(&home)?;
@@ -189,7 +202,11 @@ fn run_suite(
             "test/tools/test-graph",
         ]);
     }
-    log_status(&mut make, &root.join(format!("{name}.log")))
+    log_status_with_input(
+        &mut make,
+        &root.join(format!("{name}.log")),
+        keep_input_open,
+    )
 }
 
 fn safe_path(path: &Path) -> bool {
@@ -214,6 +231,10 @@ fn executable(path: &OsStr) -> io::Result<PathBuf> {
 }
 
 fn run(args: &[OsString]) -> io::Result<u8> {
+    run_with_input(args, false)
+}
+
+fn run_with_input(args: &[OsString], keep_input_open: bool) -> io::Result<u8> {
     if !(1..=3).contains(&args.len()) || !cfg!(target_os = "macos") {
         return Err(io::Error::other(
             "macOS usage: k02 NEW-RUN-DIR [CANDIDATE-TIG [CANDIDATE-TEST-GRAPH]]",
@@ -257,7 +278,7 @@ fn run(args: &[OsString]) -> io::Result<u8> {
 
     let c = root.join("c");
     extract(&archive, &c)?;
-    let baseline_status = run_suite(&root, &c, "c", None, None)?;
+    let baseline_status = run_suite(&root, &c, "c", None, None, keep_input_open)?;
     let rust = root.join("candidate");
     let candidate_status = if let Some(tig) = candidate.as_deref() {
         extract(&archive, &rust)?;
@@ -267,6 +288,7 @@ fn run(args: &[OsString]) -> io::Result<u8> {
             "candidate",
             Some(tig),
             graph.as_deref(),
+            keep_input_open,
         )?)
     } else {
         None
