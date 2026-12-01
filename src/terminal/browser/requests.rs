@@ -111,6 +111,7 @@ impl Browser {
                                 self.open_grep(words(pattern, false)?)?;
                                 return Ok(false);
                             }
+                            self.prompt_history.record(&input[1..]);
                             return self.command_line(&input, area);
                         }
                         KeyCode::Esc => {
@@ -710,7 +711,22 @@ impl Browser {
 
     fn search_input(&mut self, pattern: &[u8], backward: bool, area: Rect) -> io::Result<bool> {
         if !pattern.is_empty() {
-            let pattern = String::from_utf8_lossy(pattern);
+            self.search = pattern.to_vec();
+            self.search_regex = None;
+        } else if self.search.is_empty() {
+            return Ok(false);
+        }
+        self.find(backward, area)?;
+        Ok(false)
+    }
+
+    fn find(&mut self, backward: bool, area: Rect) -> io::Result<()> {
+        if self.search.is_empty() {
+            self.report(Some("No previous search".into()));
+            return Ok(());
+        }
+        if self.search_regex.is_none() {
+            let pattern = String::from_utf8_lossy(&self.search);
             let insensitive = match self.config.value(b"ignore-case") {
                 Some(b"yes" | b"true" | b"1") => true,
                 Some(b"smart-case") => !pattern.chars().any(char::is_uppercase),
@@ -720,23 +736,15 @@ impl Browser {
                 .case_insensitive(insensitive)
                 .build()
             {
-                Ok(regex) => self.search = Some(regex),
+                Ok(pattern) => self.search_regex = Some(pattern),
                 Err(error) => {
                     self.report(Some(error.to_string()));
-                    return Ok(false);
+                    return Ok(());
                 }
             }
         }
-        self.find(backward, area)?;
-        Ok(false)
-    }
-
-    fn find(&mut self, backward: bool, area: Rect) -> io::Result<()> {
+        let pattern = self.search_regex.as_ref().unwrap();
         let pane = self.panes[self.focus].as_ref().unwrap();
-        let Some(pattern) = &self.search else {
-            self.report(Some("No previous search".into()));
-            return Ok(());
-        };
         let length = pane.rows.len();
         let span = if self.config.enabled(b"wrap-search", true) {
             length
