@@ -381,3 +381,22 @@ fn status_read_blocks_writes_from_git_filters() {
     assert_eq!(fs::read(base.0.join(".git/index")).unwrap(), index);
     assert!(String::from_utf8_lossy(&output.stdout).contains("+changed and longer"));
 }
+
+#[test]
+fn only_revision_failures_get_the_unknown_revision_diagnostic() {
+    let fixture = Fixture::new();
+    let context = Context::new(fixture.0.clone());
+    let check = || {
+        let error = context
+            .implicit_path_start(&[OsString::from("absent-ref")])
+            .unwrap_err();
+        error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<OutputStatus>())
+            .unwrap()
+            .unknown_revision()
+    };
+    assert!(!check()); // Outside a repository, Git also exits 128.
+    fixture.init();
+    assert!(check());
+}
