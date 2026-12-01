@@ -269,6 +269,9 @@ impl Browser {
                     self.enter_path()?;
                     return Ok(false);
                 }
+                if self.show_conflict_diff()? {
+                    return Ok(false);
+                }
                 if self.focus == 0 {
                     self.open_diff(true)?;
                 } else if self.panes[self.focus].as_ref().unwrap().format != Format::Diff
@@ -321,6 +324,31 @@ impl Browser {
                     ) =>
             {
                 self.stage_write_request(name, area)?;
+                return Ok(false);
+            }
+            b"scroll-line-down" | b"scroll-line-up"
+                if matches!(
+                    self.panes[self.focus].as_ref().unwrap().format,
+                    Format::Diff | Format::Log
+                ) =>
+            {
+                let height = usize::from(self.areas(area)[self.focus].height.saturating_sub(2));
+                let pane = self.panes[self.focus].as_mut().unwrap();
+                let next = if name == b"scroll-line-down" {
+                    if pane.top + height >= pane.rows.len() {
+                        return Ok(false);
+                    }
+                    pane.top += 1;
+                    pane.position + 1
+                } else {
+                    if pane.top == 0 {
+                        return Ok(false);
+                    }
+                    pane.top -= 1;
+                    pane.position.saturating_sub(1)
+                };
+                pane.top_segment = 0;
+                self.select(next, area)?;
                 return Ok(false);
             }
             b"refresh" => KeyCode::Char('R'),

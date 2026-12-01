@@ -40,3 +40,15 @@ Rust 1.97.0 锁定离线 arm64 release 构建通过，共 24 项应用和 3 项�
 在新建夹具运行 `tig-pty-baseline --w01 BIN NEW-DIR` 和 `tig-pty-baseline --w02 BIN NEW-DIR`。W01 验证已有索引锁、选择过期和原始补丁过期均被拒绝。W02 驱动另外运行一个交叉会话，在 status 中打开编辑器并核对原路径 argv，恢复后暂存同一文件，再通过 refs 发起切换并验证 Git 拒绝覆盖已暂存变化。最终检查 HEAD、索引、工作树字节和 termios。原有六个 W02 和九个 R04 PTY 同轮复验。
 
 三份原始 diff 编辑器脚本重放后，`editor.log` 断言仍在相同位置出现差异。首处由原脚本的滚动请求改变 C 的选中行，另一处因 C 的冲突入口进入 stage，集成候选进入提交 diff。保留两处共享导航差异供 K02 修复。原始证据在 `/tmp/tig-w02-merge.HmfRlODA`，其中 `w01`、`w02-integrated`、`r04` 保存 PTY 与索引证据，`frozen` 保存三份冻结脚本的完整输出。
+
+## K02 第二轮编辑器差分
+
+从 `e427535aa06a81b6a25ec5792332197a8b46ac54` 开始，在新建夹具重放第二轮 K02 的六个编辑器差分，再配对运行两个 tree 和一个 grep 编辑器脚本。C 仍来自冻结的 `d0e095978f15f90f273cb3dc7c496d65d290afe6`。原始断言保留。六个差分脚本中，基线 Rust 通过 31/58 条，修复后通过 34/58 条。tree 和 grep 另外通过 14/14 条。九份原始 `editor.log` 与 C 逐字节相同，包含普通路径、子模块和临时 linked worktree 的编辑器记录。 [逐项计数](evidence/w02-arm64/editor-k02-counts.tsv)
+
+diff 的单行滚动同步移动视口和选中行，编辑器在冻结用例中收到 C 的 `+52`。从主视图第一行请求未合并的变更时打开真实 status/stage 预览，编辑器因此收到冲突工作树的 `+2` 和 `+5`。选中 diffstat 时显示 Enter 跳往文件补丁的提示。W01 的索引锁、原补丁校验和过期判断沿用生产实现。
+
+剩余 24 条断言均是屏幕导出。21 条 diff 编辑器场景涉及行号分隔符，其中 15 条还含标题填充差异。单独的 diffstat 场景另有空行填充差异，两个 status 场景的分栏标题裁掉了末尾的百分号。诊断比较只用于定位差异，复跑仍使用原断言。 [逐条屏幕归属](evidence/w02-arm64/editor-k02-screens.tsv)
+
+Rust 1.97.0 锁定离线 arm64 release 构建通过，28 项应用和 8 项工具单测通过。二进制 SHA-256 为 `188447f8bc434f5b228ae664b34a86486f1b40920d2e365ea1c74cce08339609`。六个 W02 PTY、W01/W02 交叉会话、W01 索引锁及两种过期校验均通过。交叉驱动等待编辑后状态重读完成才提交暂存请求。
+
+本机证据在 `/tmp/tig-editor-k02.ZVnDjAbQ`。其中 `c`、`baseline`、`final` 保存冻结配对结果，`replay.sh` 记录固定源码归档和原 Makefile 命令，`w02-final`、`w01-final` 保存隔离 PTY、索引、路径和工作树证据。复跑方法与前文的离线构建及 PTY 驱动一致。

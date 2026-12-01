@@ -616,6 +616,9 @@ impl PaneState {
         if let Some(stage) = &self.stage {
             return Some(stage.preview_title(&self.patch, self.position));
         }
+        if self.format == Format::Diff && self.patch.jump(self.position).is_some() {
+            return Some("Press '<Enter>' to jump to file diff".into());
+        }
         self.status_data.as_ref().map(|status| {
             status
                 .selection(self.position)
