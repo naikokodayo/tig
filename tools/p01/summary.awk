@@ -6,7 +6,10 @@ BEGIN {
 NR > 1 && $1 > 0 {
     key = $2 SUBSEP $3
     if (!count[key]++) order[++groups] = key
-    if ($12 != "true" || $14 != 0) failed[key]++
+    if ($12 != "true" || $14 != 0) {
+        failed[key]++
+        next
+    }
     if ($4 != "") first[key, ++first_n[key]] = $4
     if ($5 != "") response[key, ++response_n[key]] = $5
 }
