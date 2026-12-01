@@ -30,3 +30,14 @@ work=$(mktemp -d /tmp/tig-k02-release.XXXXXX)
 - `status/file-filter-test` 必须保留原退出 1 和四条未到达的 trace 断言，屏幕和 stderr 通过且与 C 逐字节一致。捕获实际 Git argv 及过滤查询的环境，并证明写打开索引被沙箱拒绝。查询须包含一次过滤的只读 porcelain v2、原路径和既定的辅助读取，任何额外查询或 `update-index` 均失败。两项 trace 都会再以同一候选和冻结脚本复跑。Git 探针记录 NUL 分隔的真实 argv 后执行系统 Git，原始报告、实际屏幕及 stderr 与无探针的结果核对。
 
 新的查询、原脚本中断位置、屏幕、退出值或环境跳过变化均需要更新证据并重新审阅。现有 GitHub Actions 继续调用历史严格入口，CI 切换由集成协调者决定。 [C01 行为证据](c01-compat.md) · [K02 原始复跑](k02-replay.md)
+
+## Apple Silicon 定向实测
+
+在 macOS 26.6（25G5057c）、Apple Git 2.50.1 上，从 `27c78f45d74a8dda5e4b3cdac03e02d06898fc5f` 的生产归档用 Rust 1.97.0 锁定离线构建 arm64 的 Tig 和 test-graph，然后调用发布入口的定向复跑阶段，使用冻结 C 新构建和同一份候选。候选 Tig SHA-256 为 `763a09d71e82f97c6d21385103e10d9b8012174dca9849cd210e382be9ea83c4`。证据在 `/tmp/tig-k02-release.Tw4SxW/bound-smoke/`，构建使用 `cargo build --release --locked --offline --target aarch64-apple-darwin --bin tig --bin test-graph`，输出见同级 `fast-build/build.log`，输入哈希可在证据目录运行 `shasum -a 256 -c inputs.sha256` 校验。
+
+- 冻结 C 四项通过 19 条原断言。Rust 原普通搜索通过 8 条，预加载按冻结 Readline 条件跳过。补充的真实 PTY 在两侧各通过预加载 2 条和普通搜索 8 条，两次替换为 `true` 的负控分别退出 1。
+- `filter-args` 两侧选中第 1/25 条，屏幕逐字节一致，Rust 原脚本退出 0 并留下两条 trace 失败。C 式 Git 输出加 notes 后的 ETX 从 25 个增至 26 个，Rust 对应的 25 条含八个字段分隔符的记录逐字节一致，共保留 200 个 NUL。
+- `file-filter` 的原屏幕与 stderr 通过，Rust 原脚本仍退出 1、原 make 退出 2。实际 argv 的过滤参数保留，过滤查询的索引写打开被拒绝。独立发布表记录四条原 trace 断言未到达。
+- 发布运行器单测 4/4 通过，覆盖第 15/25 条选中状态、候选缺失、新增断言差异、跳过理由变化、实际 trace 篡改和产物绑定失效。另在隔离 checkout 改写一条冻结脚本，真实入口在构建前拒绝，退出 2。
+
+本轮为定向诊断，沿用 [已记录的冻结全量 C 基线](k02-replay.md)，未重跑第四轮全量配对，因此未生成发布通过标记。
