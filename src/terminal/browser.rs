@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod help;
 mod requests;
+mod stage_write;
 mod status;
 pub(super) use requests::External;
 
@@ -61,6 +62,8 @@ struct PaneState {
     label: &'static str,
     status_data: Option<status::Status>,
     stage: Option<status::Selection>,
+    stage_bytes: Vec<u8>,
+    stage_original: Option<Vec<u8>>,
     format: Format,
     source: Source,
     command: Option<(u64, ReadProcess)>,
@@ -91,6 +94,8 @@ impl PaneState {
             label,
             status_data: None,
             stage: None,
+            stage_bytes: Vec::new(),
+            stage_original: None,
             format,
             source,
             command: None,
@@ -240,6 +245,9 @@ impl PaneState {
     }
 
     fn batch(&mut self, bytes: &[u8]) {
+        if self.stage.is_some() {
+            self.stage_bytes.extend_from_slice(bytes);
+        }
         if self.status_data.is_some() {
             self.partial.extend_from_slice(bytes);
             return;

@@ -227,7 +227,7 @@ fn stat_entry(line: &[u8]) -> bool {
                     .all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'+' | b'-'))))
 }
 
-fn hunk(range: &[u8]) -> Option<[(usize, usize); 2]> {
+pub(super) fn hunk(range: &[u8]) -> Option<[(usize, usize); 2]> {
     let mut fields = range.split(|&byte| byte == b' ');
     let mut parse = |sign: u8| {
         let text = std::str::from_utf8(fields.next()?.strip_prefix(&[sign])?).ok()?;

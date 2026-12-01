@@ -21,6 +21,7 @@ pub(in crate::terminal) struct External {
 pub(super) enum Prompt {
     Input(Vec<u8>),
     Confirm(External),
+    Discard(stage_write::WriteSelection),
     Variable {
         args: Vec<Vec<u8>>,
         pager: bool,
@@ -43,6 +44,13 @@ impl Browser {
                         self.external = Some(command);
                     }
                     self.report(None);
+                    Ok(false)
+                }
+                Prompt::Discard(selection) => {
+                    self.report(None);
+                    if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                        self.execute_stage_write(selection)?;
+                    }
                     Ok(false)
                 }
                 Prompt::Variable {
@@ -144,6 +152,10 @@ impl Browser {
         line: &[u8],
         area: Rect,
     ) -> io::Result<bool> {
+        if matches!(self.prompt, Some(Prompt::Discard(_))) {
+            self.prompt = None;
+            self.report(None);
+        }
         let input = line.strip_prefix(b":").unwrap_or(line);
         if matches!(input.first(), Some(b'/' | b'?')) {
             return self.search_input(&input[1..], input[0] == b'?', area);
@@ -221,6 +233,17 @@ impl Browser {
                 if self.panes[self.focus].as_ref().unwrap().format != Format::Blob {
                     self.selected_blob()?;
                 }
+                return Ok(false);
+            }
+            b"status-update" | b"status-revert" | b"stage-update-line" | b"stage-update-part"
+            | b"stage-split-chunk"
+                if self.selected_change().is_some()
+                    || matches!(
+                        self.panes[self.focus].as_ref().unwrap().label,
+                        "status" | "stage"
+                    ) =>
+            {
+                self.stage_write_request(name, area)?;
                 return Ok(false);
             }
             b"refresh" => KeyCode::Char('R'),
@@ -448,6 +471,9 @@ impl Browser {
         let height = usize::from(self.areas(area)[self.focus].height.saturating_sub(2));
         let pane = self.panes[self.focus].as_mut().unwrap();
         pane.position = next.min(pane.rows.len().saturating_sub(1));
+        if pane.stage.is_some() && next < pane.rows.len() {
+            pane.pending_line = None;
+        }
         pane.segment = 0;
         if pane.label == "help" && (pane.position < pane.top || pane.position >= pane.top + height)
         {
