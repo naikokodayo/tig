@@ -1,48 +1,34 @@
-Tig: text-mode interface for Git
-================================
-:docext: adoc
+= Tig: text-mode interface for Git on macOS
 
-image:https://github.com/jonas/tig/workflows/Linux/badge.svg[Linux CI,link=https://github.com/jonas/tig/actions?query=workflow%3ALinux]
-image:https://github.com/jonas/tig/workflows/macOS/badge.svg[macOS CI,link=https://github.com/jonas/tig/actions?query=workflow%3AmacOS]
-image:https://ci.appveyor.com/api/projects/status/jxt1uf52o7r0a8r7/branch/master?svg=true[AppVeyor Build,link=https://ci.appveyor.com/project/fonseca/tig]
+Tig is a terminal Git repository browser and pager. This migration targets
+Apple Silicon macOS and uses Rust with NSH for rendering.
 
-What is Tig?
-------------
-Tig is an ncurses-based text-mode interface for git. It functions mainly
-as a Git repository browser, but can also assist in staging changes for
-commit at chunk level and act as a pager for output from various Git
-commands.
+== Install and run
 
-Resources
----------
+link:INSTALL.adoc[Install from a checkout with Cargo] and run `tig` from a
+Git repository. Press Enter in history to open the selected commit, Tab to
+switch panes, and `q` to quit.
 
- - Homepage:	https://github.com/jonas/tig[]
- - Manual:	https://www.mankier.com/7/tigmanual[]
- - Tarballs:	https://github.com/jonas/tig/releases[]
- - Q&A:		https://stackoverflow.com/questions/tagged/tig[]
+[source,sh]
+----
+tig
+tig show HEAD
+git log --oneline -10 | tig
+----
 
-Bugs and Feature Requests
--------------------------
-Bugs and feature requests can be reported using the
-https://github.com/jonas/tig/issues[issue tracker] or by mail to the
-https://lore.kernel.org/git/[Git mailing list]. Ensure that the word
-"tig" is in the subject. For other Tig related questions please use
-Stack Overflow: https://stackoverflow.com/questions/tagged/tig[].
+For a bug report, include `tig --version`, `sw_vers`, `uname -m`,
+`git --version`, and the command and keys needed to reproduce the problem.
 
-If you are sending a bug report, please include the following information:
+== Upstream and migration
 
-- What Tig and ncurses versions are you using?
-  (`tig -v`)
-- What system do you have?
-  (`uname -a`, `lsb_release -a`)
-- What Git version are you using?
-  (`git -v`)
+Tig was created by Jonas Fonseca. The frozen upstream C implementation,
+manuals, and tests come from commit
+https://github.com/jonas/tig/tree/d0e095978f15f90f273cb3dc7c496d65d290afe6[d0e09597].
+The upstream files retain their copyright notices and licenses, including
+link:COPYING[GPL version 2]. The Rust application is GPL-3.0-or-later as
+declared in link:Cargo.toml[Cargo.toml] and the source headers. See
+link:COPYING.GPL-3.0[the GPL version 3 license text].
 
-Installation and News
----------------------
-
-Information on how to build and install Tig are found in
-link:INSTALL.{docext}[the installation instructions].
-
-News about releases and latest features and bug fixes are found in
-link:NEWS.{docext}[the release notes].
+See the link:docs/README.md[migration plan] and
+link:docs/macos-release.md[macOS verification and release notes] for the
+baseline, paired checks, and release gates.

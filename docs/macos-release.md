@@ -1,0 +1,85 @@
+# macOS 发布入口
+
+从仓库根目录按 [安装说明](../INSTALL.adoc) 用 Rust 和 Cargo 1.97.0、`Cargo.lock` 安装 `tig`。Cargo 的可执行文件安装目录只添加 `tig`。仓库内的 `test-graph` 是配对验收工具，单独构建。
+
+GitHub Actions 的 `macos-26` 是标准 arm64 runner。工作流再次检查 `uname -m`，运行锁定的 release 单测，检查安装的 Mach-O 架构和版本，再用安装产物与专用 Rust 图工具执行 K02 配对。配对失败会使候选任务失败，日志和逐脚本结果作为产物保留。 [GitHub 托管 runner 列表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+## 冻结 C 对照
+
+上游 Jonas Fonseca 的 C 实现、原 Makefile、手册及测试冻结在提交 `d0e095978f15f90f273cb3dc7c496d65d290afe6`。可浏览 [固定源码和手册](https://github.com/jonas/tig/tree/d0e095978f15f90f273cb3dc7c496d65d290afe6) 或把对象取到本地，用 `git archive` 生成 tar。
+
+```sh
+git fetch --no-tags --depth=1 https://github.com/jonas/tig.git d0e095978f15f90f273cb3dc7c496d65d290afe6
+git archive --format=tar d0e095978f15f90f273cb3dc7c496d65d290afe6 > upstream-tig-c.tar
+```
+
+本机用 Apple Git 2.50.1 生成的 tar 的 SHA-256 为 `640a70234cfece7443e1d538c439fd3da544b9ea736c157867c8aef90c3e194f`。
+
+[K02 调度器和历史证据](k02-replay.md) 记录 158 个原测试脚本、原断言、跳过语义及结果文件。调度器为 C 和候选各解包一份固定归档，串行运行原 `make -k test`，使用独立 HOME 和 Git 夹具。当前工作树的 `make install` 和 `make test` 仍是 C 开发入口。Rust 配对需要显式传入安装的 `tig` 和 Rust `test-graph`。
+
+```sh
+tig_probe="$(mktemp -d /tmp/tig-release.XXXXXX)"
+tig_cargo="$(rustup which --toolchain 1.97.0 cargo)"
+export RUSTC="$(rustup which --toolchain 1.97.0 rustc)"
+export CARGO_TARGET_DIR="$tig_probe/target"
+"$tig_cargo" test --locked --release
+"$tig_cargo" install --locked --path . --bin tig --root "$tig_probe/install"
+test ! -e "$tig_probe/install/bin/test-graph"
+file "$tig_probe/install/bin/tig"
+lipo -archs "$tig_probe/install/bin/tig"
+otool -L "$tig_probe/install/bin/tig"
+"$tig_probe/install/bin/tig" --version
+"$tig_cargo" build --locked --release --bin test-graph
+"$RUSTC" --edition 2021 tools/compat/k02.rs -o "$tig_probe/k02"
+"$tig_probe/k02" "$tig_probe/paired" "$tig_probe/install/bin/tig" "$CARGO_TARGET_DIR/release/test-graph"
+```
+
+配对前确保本地有上游对象。CI 为固定 C 对照准备 Homebrew 的 ncurses、readline 和 pcre2，Rust 安装和运行无需这些 C 对照依赖。
+
+## 本机入口验收
+
+候选源码基线为 `6505fbc7735d019b9bede6d906e87db1788a9873`。2026-12-02 在 Apple M1 Pro、macOS 26.6（25G5057c）、Apple Git 2.50.1、Apple Clang 21.0.0、SDK 26.5 上实测。Cargo 与 rustc 均为 1.97.0，release 单测通过 21 项。隔离 target 从只读开发 seed 经 `cp -cR` 克隆后传给 Cargo，安装命令显式选择 `--bin tig`。
+
+安装目录只有 `bin/tig`，版本输出为 `tig version 0.1.0`。`file` 和 `lipo -archs` 确认是 arm64 Mach-O，可执行文件 42,774,864 字节，SHA-256 为 `7ebc665938704729da180c079bd5b91fa99ec1242af754a029eaebdee0a3573c`。`otool -L` 列出系统的 libncurses、IOSurface、CoreFoundation、libobjc、Foundation、libiconv 和 libSystem。`otool -l` 记录 SDK 26.5 和 minos 11.0。实机覆盖范围以本节的测试环境为准。
+
+在临时 Git 仓库内创建一个提交，再修改已追踪文件。通过真实 PTY 运行 `tig` 并按 Enter 展开差分、`tig show HEAD`、`git log --oneline | tig` 和 `tig status`。四项均显示预期内容，按 `q` 退出后还原备用屏幕，进程退出 0。普通 status 验证系统的 `/usr/bin/sandbox-exec` 可用。release 单测 `status_read_blocks_writes_from_git_filters` 验证 Git clean filter 试图写入时被拒绝，索引字节保持一致。另在临时 PATH 中插入 Git 包装器，仅令沙箱内的 status 子进程返回 42。Tig 转述诊断、恢复屏幕和光标并退出 1。系统二进制缺失与交互刷新错误按 [R05 语义](r05-status.md) 记录，本次实测覆盖子进程失败。
+
+在解除安装前，可从独立终端复跑烟测。每条 Tig 命令按 `q` 退出，历史视图先按 Enter。若仍在分栏中，再按一次 `q`。
+
+```sh
+(
+  export HOME="$tig_probe/smoke-home" GIT_CONFIG_NOSYSTEM=1
+  mkdir -p "$HOME"
+  git init -q "$tig_probe/smoke-repo"
+  cd "$tig_probe/smoke-repo" || exit
+  printf 'before\n' > tracked
+  git add tracked
+  git -c user.name=Smoke -c user.email=smoke@example.invalid commit -qm release-smoke-commit
+  printf 'changed\n' >> tracked
+  tig_bin="$tig_probe/install/bin/tig"
+  "$tig_bin"
+  "$tig_bin" show HEAD
+  git log --oneline | "$tig_bin"
+  "$tig_bin" status
+)
+```
+
+卸载时指定安装时用的根目录和二进制。本机在第二个隔离根目录验证了安装清单只有 `tig`，卸载后文件消失且安装清单为空。
+
+```sh
+"$tig_cargo" uninstall --root "$tig_probe/install" --bin tig tig
+test ! -e "$tig_probe/install/bin/tig"
+```
+
+## 本机 K02 配对结果
+
+使用本次 Cargo 安装的 `tig` 与单独构建的 Rust `test-graph` 复跑。C 和 Rust 各收到 158 个原脚本的退出记录。冻结 C 通过 156 项、原框架跳过 2 项，591 条断言通过，make 退出 0。Rust 通过 72 项、失败 83 项、原框架跳过 3 项，308 条断言通过、274 条失败，make 退出 2。74/158 项匹配 C，K02 退出 1。比如 `test/tigrc/parse-test` 和 `test/tree/default-test` 有原断言失败，`test/main/search-preload-test` 的跳过决定与 C 不同。此基线尚未通过配对发布门。
+
+本机运行目录为 `/tmp/tig-release-entry.Hmrhtw/paired`。保留了 `upstream.tar`、`inventory.txt`、`c.log`、`candidate.log`、两侧夹具和 `results.tsv`。逐脚本 TSV 的 SHA-256 为 `4388a344ef61712db569fb8e65c9ba1bf8f32cb97dce4c58d6c8554300a21989`。这些结果来自本机等价命令。GitHub Actions 尚未运行。
+
+## 最终切换清单
+
+- 将根目录 README、INSTALL 和 arm64 Cargo 工作流作为新主线入口。
+- 在独立切换提交中剪裁原 C 活动构建、安装、打包和发布入口。检查根 `Makefile`、Autoconf 文件、`tools/{install,uninstall,release,travis}.sh`、Snap、AppVeyor、RPM 和 Cygport 模板。确认活跃的发布链接与手册已指向当前产物。
+- 切换前保留仍服务工作树测试的 C 文件。切换时保留上游固定提交访问方式、K02 及可核验的证据链接，并保留两份许可文本和归属。
+- 对最终集成提交单独验收功能、干净构建、正式性能和目标系统。以实机验证支持范围。Apple SDK 的 `LC_BUILD_VERSION.minos` 只记录链接器部署标记。
