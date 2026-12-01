@@ -20,6 +20,13 @@ pub(super) enum Group {
 }
 
 impl Group {
+    pub(super) fn history_title(self) -> &'static str {
+        match self {
+            Self::Untracked => "Untracked changes",
+            _ => self.title(),
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Staged => "Staged changes",
@@ -94,6 +101,44 @@ pub(super) struct Status {
 }
 
 impl Status {
+    pub(super) fn new(repo: Repo, show_untracked: bool) -> Self {
+        Self {
+            repo,
+            show_untracked,
+            selections: Vec::new(),
+        }
+    }
+
+    pub(super) fn read_history(
+        &mut self,
+        bytes: &[u8],
+    ) -> io::Result<(String, Vec<Selection>, [bool; 3])> {
+        let (headers, groups) = self.snapshot(bytes)?;
+        let changed = [Group::Staged, Group::Unstaged, Group::Untracked]
+            .map(|group| !self.changes(group).eq(&groups[group as usize]));
+        let mut sections = Vec::new();
+        self.selections.clear();
+        for (group, changes) in [Group::Staged, Group::Unstaged, Group::Untracked]
+            .into_iter()
+            .zip(groups)
+        {
+            if !changes.is_empty() {
+                sections.push(Selection {
+                    group,
+                    change: None,
+                });
+            }
+            self.selections.extend(changes.into_iter().map(|change| {
+                Some(Selection {
+                    group,
+                    change: Some(change),
+                })
+            }));
+        }
+        sections.reverse();
+        Ok((headers.oid.into(), sections, changed))
+    }
+
     fn branch(&self, headers: &Headers<'_>) -> String {
         if headers.oid == "(initial)" {
             return "Initial commit".into();
@@ -188,7 +233,7 @@ impl Status {
             })
     }
 
-    pub(super) fn read(&mut self, bytes: &[u8]) -> io::Result<Vec<Row>> {
+    pub(super) fn read(&mut self, bytes: &[u8], untracked_only: bool) -> io::Result<Vec<Row>> {
         let (headers, groups) = self.snapshot(bytes)?;
         let branch = self.branch(&headers);
         let mut rows = Vec::new();
@@ -201,6 +246,9 @@ impl Status {
             .into_iter()
             .zip(groups)
         {
+            if untracked_only && group != Group::Untracked {
+                continue;
+            }
             let section = (!changes.is_empty() && group != Group::Untracked).then_some(Selection {
                 group,
                 change: None,
@@ -397,6 +445,14 @@ impl Browser {
         if !self.config.enabled(b"file-filter", true) {
             return &[];
         }
+        if let Some(pane) = self.panes[0]
+            .as_ref()
+            .filter(|pane| pane.local_changes.is_some())
+            .or_else(|| self.status_parent.as_ref()?.0[0].as_ref())
+            .filter(|pane| pane.local_changes.is_some())
+        {
+            return &pane.history_paths;
+        }
         self.launch_args.iter().position(|arg| arg == "--").map_or(
             if self.status_cli {
                 &self.launch_args
@@ -408,6 +464,10 @@ impl Browser {
     }
 
     pub(super) fn status_command(&self, show_untracked: bool) -> Command {
+        self.status_command_for(show_untracked, self.status_paths())
+    }
+
+    pub(super) fn status_command_for(&self, show_untracked: bool, paths: &[OsString]) -> Command {
         let untracked = if !show_untracked {
             "--untracked-files=no"
         } else if self.config.enabled(b"status-show-untracked-dirs", true) {
@@ -425,7 +485,7 @@ impl Browser {
             untracked,
             "--",
         ]);
-        command.args(self.status_paths());
+        command.args(paths);
         command
     }
 
@@ -435,15 +495,40 @@ impl Browser {
             .discover()?
             .filter(|repo| repo.work_tree.is_some())
             .ok_or_else(|| io::Error::other("The status view requires a working tree"))?;
-        let show_untracked = self.config.enabled(b"status-show-untracked-files", true);
+        let show_untracked =
+            pane.status_untracked_only || self.config.enabled(b"status-show-untracked-files", true);
         let command = self.status_command(show_untracked);
         let load = self.start(command)?;
-        pane.status_data = Some(Status {
-            repo,
-            show_untracked,
-            selections: Vec::new(),
-        });
+        pane.status_data = Some(Status::new(repo, show_untracked));
         pane.command = Some(load);
+        Ok(())
+    }
+
+    pub(super) fn open_local_change(&mut self, maximize: bool) -> io::Result<()> {
+        let group = self.panes[self.focus]
+            .as_ref()
+            .unwrap()
+            .local_selection()
+            .unwrap()
+            .group;
+        if self.focus == 1 {
+            self.panes[0] = self.panes[1].take();
+            self.focus = 0;
+        }
+        self.linked_oid = None;
+        self.previous_detail = None;
+        if group != Group::Untracked {
+            return self.show_stage(maximize);
+        }
+        if maximize {
+            return self.open_status();
+        }
+        let mut pane = PaneState::new("status", Format::Text, Source::Status);
+        pane.status_untracked_only = true;
+        self.load_status(&mut pane)?;
+        self.panes[1] = Some(pane);
+        self.focus = usize::from(self.config.enabled(b"focus-child", true));
+        self.zoom = false;
         Ok(())
     }
 
@@ -462,8 +547,7 @@ impl Browser {
             return Ok(());
         }
         for old in self.panes.iter_mut().flatten().filter(|old| old.loading()) {
-            old.partial.clear();
-            old.finish();
+            old.cancel_load();
         }
         self.status_parent = Some((
             std::mem::replace(&mut self.panes, [Some(pane), None]),
@@ -492,6 +576,17 @@ impl Browser {
         pane.stage
             .as_ref()
             .or_else(|| pane.status_data.as_ref()?.selection(pane.position))
+            .or_else(|| {
+                pane.local_selection()
+                    .filter(|selection| selection.group != Group::Untracked)
+            })
+    }
+
+    pub(super) fn stage_status(&self) -> Option<&Status> {
+        let pane = self.panes[0].as_ref()?;
+        pane.status_data
+            .as_ref()
+            .or_else(|| pane.local_changes.as_ref().map(|local| &local.status))
     }
 
     pub(super) fn show_stage(&mut self, maximize: bool) -> io::Result<()> {
@@ -525,9 +620,8 @@ impl Browser {
     }
 
     pub(super) fn load_stage(&mut self, pane: &mut PaneState) -> io::Result<()> {
-        let status = self.panes[0]
-            .as_ref()
-            .and_then(|pane| pane.status_data.as_ref())
+        let status = self
+            .stage_status()
             .ok_or_else(|| io::Error::other("Open the status view and select a file"))?;
         let root = status.repo.work_tree.as_ref().unwrap();
         let selection = pane.stage.as_ref().unwrap();
@@ -598,20 +692,6 @@ impl Browser {
             command.args(self.status_paths());
         }
         command
-    }
-
-    pub(in crate::terminal) fn refresh_status_after_command(&mut self) -> io::Result<()> {
-        if self.panes[self.focus]
-            .as_ref()
-            .is_some_and(|pane| pane.status_data.is_some())
-            && matches!(
-                self.config.value(b"refresh-mode"),
-                None | Some(b"auto" | b"after-command")
-            )
-        {
-            self.refresh_status_view()?;
-        }
-        Ok(())
     }
 
     pub(super) fn refresh_status_view(&mut self) -> io::Result<()> {

@@ -1,0 +1,8 @@
+case	c_ok	k02_candidate_ok	k02_candidate_failed	candidate_ok	candidate_failed
+show-changes	9	0	9	9	0
+filtered-changes	6	1	5	6	0
+show-changes-after-rename	1	0	1	1	0
+untracked	2	0	2	2	0
+update-unstaged-changes	2	0	2	2	0
+refresh	8	1	7	8	0
+refresh-periodic	5	0	5	5	0

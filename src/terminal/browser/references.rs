@@ -704,10 +704,8 @@ impl Browser {
         Ok(())
     }
 
-    pub(in crate::terminal) fn refresh_references_after_command(&mut self) -> io::Result<()> {
-        if self.config.value(b"refresh-mode") != Some(b"manual") {
-            self.reload_references(false)?;
-        }
+    pub(super) fn refresh_references_after_command(&mut self) -> io::Result<()> {
+        self.reload_references(false)?;
         Ok(())
     }
 
@@ -763,6 +761,7 @@ impl Browser {
         if let Source::Git { args, .. } = &history.source {
             history.command = Some(self.start(self.context.read_only_command(args))?);
         }
+        self.start_local_changes(&mut history, None)?;
         self.panes[1] = Some(history);
         self.linked_oid = None;
         if self.config.enabled(b"focus-child", true) {

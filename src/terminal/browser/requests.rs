@@ -254,7 +254,14 @@ impl Browser {
                 if self.help.is_some() {
                     self.close_help();
                 }
-                self.show_stage(true)?;
+                if self.panes[self.focus]
+                    .as_ref()
+                    .is_some_and(|pane| pane.local_selection().is_some())
+                {
+                    self.open_local_change(true)?;
+                } else {
+                    self.show_stage(true)?;
+                }
                 return Ok(false);
             }
             b"view-close" | b"view-close-no-quit" => KeyCode::Char('q'),
@@ -456,6 +463,8 @@ impl Browser {
                             None if matches!(
                                 option.as_slice(),
                                 b"file-filter"
+                                    | b"show-changes"
+                                    | b"show-untracked"
                                     | b"status-show-untracked-files"
                                     | b"status-show-untracked-dirs"
                             ) =>
@@ -542,6 +551,10 @@ impl Browser {
             && (matches!(
                 option,
                 b"commit-order"
+                    | b"file-filter"
+                    | b"show-changes"
+                    | b"show-untracked"
+                    | b"refresh-mode"
                     | b"mailmap"
                     | b"main-options"
                     | b"log-options"
@@ -906,6 +919,7 @@ impl Browser {
         if pager {
             command.stdin(Stdio::null());
             let mut pane = PaneState::new("pager", Format::Text, Source::Input);
+            pane.external_pager = true;
             pane.command = Some(self.start(command)?);
             self.command_title = Some(
                 expanded
@@ -1075,8 +1089,21 @@ impl Browser {
                     }
                 } else if pane.label == "refs" && position != 0 {
                     title.push_str(&format!(" - {label} {position} of {}", total - 1));
-                } else if total > 0 && pane.label != "refs" && pane.status_data.is_none() {
-                    title.push_str(&format!(" - {label} {} of {total}", position + 1));
+                } else if total > 0
+                    && pane.label != "refs"
+                    && pane.status_data.is_none()
+                    && pane.local_selection().is_none()
+                {
+                    let local_before = |row| {
+                        pane.local_changes
+                            .as_ref()
+                            .map_or(0, |local| local.count_before(row))
+                    };
+                    title.push_str(&format!(
+                        " - {label} {} of {}",
+                        position + 1 - local_before(position),
+                        total - local_before(total)
+                    ));
                 }
                 let percent = (top + height).min(total) * 100 / total.max(1);
                 let percent = format!(" {percent}%");

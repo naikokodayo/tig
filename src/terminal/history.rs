@@ -115,10 +115,67 @@ pub(super) struct History {
     graph: Graph,
     author_columns: Vec<(usize, usize)>,
     author_width: usize,
+    local_author_width: usize,
     pub(super) decorations: HashMap<Arc<str>, String>,
 }
 
 impl History {
+    pub(super) fn insert_local<'a>(
+        &mut self,
+        index: usize,
+        anchor: Option<(&str, &str)>,
+        titles: impl ExactSizeIterator<Item = &'a str>,
+    ) -> Vec<String> {
+        let mut synthetic = Self::command(self.options, &[], false).0;
+        let hash_len = anchor.map_or(40, |(oid, _)| oid.len());
+        let left_lanes = if self.options.graph == Mode::Off {
+            ""
+        } else {
+            anchor
+                .and_then(|(_, text)| text.get(self.graph_column(index)..))
+                .and_then(|graph| {
+                    graph
+                        .find(['*', 'o', 'I', 'M', '◯', '∙', '◎', '●'])
+                        .map(|at| &graph[..at])
+                })
+                .unwrap_or("")
+        };
+        let date = local_change_date();
+        let mut rows = Vec::new();
+        let count = titles.len();
+        for (i, title) in titles.enumerate() {
+            let remaining = count - i - 1;
+            let oid = format!("{remaining:0>hash_len$}");
+            let parent = if remaining == 0 {
+                anchor.map_or_else(|| "f".repeat(hash_len), |(oid, _)| oid.to_owned())
+            } else {
+                format!("{:0>hash_len$}", remaining - 1)
+            };
+            let line = format!("{oid}\0{parent}\0>\0{date}\0Not Committed Yet\0{title}");
+            let (_, mut text) = synthetic.row(line.as_bytes()).unwrap();
+            if self.options.id {
+                text.replace_range(..7, "0000000");
+            }
+            if !left_lanes.is_empty() {
+                text.insert_str(synthetic.graph_column(i), left_lanes);
+            }
+            rows.push(text);
+        }
+        self.author_columns
+            .splice(index..index, synthetic.author_columns);
+        self.local_author_width = synthetic.author_width;
+        rows
+    }
+
+    fn graph_column(&self, index: usize) -> usize {
+        self.author_columns[index].0 + usize::from(self.options.author)
+    }
+
+    pub(super) fn remove_local(&mut self, index: usize, count: usize) {
+        self.author_columns.drain(index..index + count);
+        self.local_author_width = 0;
+    }
+
     pub(super) fn command(
         options: HistoryOptions,
         args: &[OsString],
@@ -142,6 +199,7 @@ impl History {
                 options,
                 author_columns: Vec::new(),
                 author_width: 0,
+                local_author_width: 0,
                 decorations: HashMap::new(),
             },
             command,
@@ -175,6 +233,8 @@ impl History {
             self.author_width = self.author_width.max(width);
             self.author_columns.push((text.len(), width));
             text.push(' ');
+        } else {
+            self.author_columns.push((text.len(), 0));
         }
         if self.options.graph != Mode::Off {
             let parents: Vec<_> = parents
@@ -207,11 +267,12 @@ impl History {
     }
 
     pub(super) fn display<'a>(&self, index: usize, text: &'a str) -> Cow<'a, str> {
+        let author_width = self.author_width.max(self.local_author_width);
         if let Some(&(end, width)) = self.author_columns.get(index)
-            && width < self.author_width
+            && width < author_width
         {
             let (prefix, suffix) = text.split_at(end);
-            let padding = self.author_width - width;
+            let padding = author_width - width;
             Cow::Owned(format!("{prefix}{:padding$}{suffix}", ""))
         } else {
             Cow::Borrowed(text)
@@ -219,11 +280,64 @@ impl History {
     }
 }
 
+fn local_change_date() -> String {
+    let mut output = [0; 32];
+    // SAFETY: the timestamp, tm and output are valid storage for libc.
+    unsafe {
+        let fixed = std::env::var("TEST_TIME_NOW")
+            .ok()
+            .and_then(|value| value.parse::<libc::time_t>().ok());
+        let now = fixed.unwrap_or_else(|| libc::time(std::ptr::null_mut()));
+        let mut local = std::mem::zeroed();
+        let tm = if fixed.is_some() {
+            libc::gmtime_r(&now, &mut local)
+        } else {
+            libc::localtime_r(&now, &mut local)
+        };
+        if !tm.is_null() {
+            let len = libc::strftime(
+                output.as_mut_ptr().cast(),
+                output.len(),
+                c"%Y-%m-%d %H:%M:%S %z".as_ptr(),
+                tm,
+            );
+            return String::from_utf8_lossy(&output[..len]).into_owned();
+        }
+    }
+    String::new()
+}
+
 pub(super) fn log_command(options: HistoryOptions, args: &[OsString]) -> Vec<OsString> {
     let (_, mut command, revisions, paths) = start(options, args, false);
     command.extend(revisions);
     command.extend_from_slice(paths);
     command
+}
+
+pub(super) fn implicit_path_start(
+    context: &crate::git::Context,
+    input: &[OsString],
+) -> Option<usize> {
+    let output = context
+        .read_only_command(["rev-parse", "--no-revs", "--no-flags"])
+        .args(input)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    path_suffix(input, &output.stdout)
+}
+
+fn path_suffix(input: &[OsString], mut output: &[u8]) -> Option<usize> {
+    // Match Git output to the original operands, including embedded newlines.
+    for (i, arg) in input.iter().enumerate().rev() {
+        output = output.strip_suffix(b"\n")?.strip_suffix(arg.as_bytes())?;
+        if output.is_empty() {
+            return Some(i);
+        }
+    }
+    None
 }
 
 fn start<'a>(
@@ -312,6 +426,19 @@ fn oid(bytes: &[u8]) -> Option<Arc<str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn implicit_paths_match_original_bytes() {
+        let input = [
+            "HEAD".into(),
+            OsString::from_vec(b"one\nfile".to_vec()),
+            "two".into(),
+        ];
+        assert_eq!(path_suffix(&input, b"one\nfile\ntwo\n"), Some(1));
+        assert_eq!(path_suffix(&input, b""), None);
+        assert_eq!(path_suffix(&input, b"file\ntwo\n"), None);
+    }
 
     #[test]
     fn history_options_keep_git_paths_and_override_default_order() {
