@@ -88,7 +88,7 @@ struct PaneState {
     blob_path: Option<OsString>,
     blob_origin: Option<(Option<String>, OsString)>,
     number_interval: Option<usize>,
-    ascii_ref_numbers: bool,
+    ascii_numbers: bool,
     center_reference: bool,
     tab_size: usize,
     columns: Vec<cells::Column>,
@@ -138,7 +138,7 @@ impl PaneState {
             blob_path: None,
             blob_origin: None,
             number_interval: None,
-            ascii_ref_numbers: false,
+            ascii_numbers: false,
             center_reference: false,
             tab_size: 8,
             columns: Vec::new(),
@@ -247,9 +247,9 @@ impl PaneState {
         if self.label == "help" {
             return;
         }
-        self.ascii_ref_numbers =
-            (self.references.is_some() || self.history.is_some() || self.format == Format::Log)
-                && config.value(b"line-graphics") == Some(b"ascii");
+        let graphics = config.value(b"line-graphics");
+        self.ascii_numbers = graphics == Some(b"ascii")
+            || self.format == Format::Diff && !matches!(graphics, Some(b"utf-8" | b"utf8"));
         let wrap = matches!(
             self.format,
             Format::Text | Format::Diff | Format::Blob | Format::Log
@@ -484,7 +484,7 @@ impl PaneState {
                 } else {
                     String::new()
                 };
-                let divider = if self.ascii_ref_numbers { '|' } else { '│' };
+                let divider = if self.ascii_numbers { '|' } else { '│' };
                 format!("{number:>width$}{divider} {}", text)
             }
             _ => text,
@@ -1172,8 +1172,7 @@ impl Browser {
             return Ok(());
         }
         let width = if self.panes[0].is_some() && (!self.zoom || focus) {
-            let [parent, child] = self.split_areas(self.viewport);
-            child.width.saturating_sub(u16::from(child.x > parent.x))
+            self.split_areas(self.viewport)[1].width
         } else {
             self.viewport.width
         };
@@ -1241,9 +1240,7 @@ impl Browser {
             )
             .map(|(kind, oid)| self.reference_diff_source(kind, oid));
         let areas = self.areas(self.viewport);
-        let width = areas[self.focus]
-            .width
-            .saturating_sub(u16::from(self.focus == 1 && areas[1].x > areas[0].x));
+        let width = areas[self.focus].width;
         let pane = self.panes[self.focus].as_mut().unwrap();
         if matches!(pane.source, Source::Status) {
             return self.refresh_status_view();
@@ -1518,7 +1515,7 @@ impl Browser {
                 area.width > 160
                     || u32::from(area.width) > 4 * u32::from(area.height.saturating_sub(1))
             }
-        };
+        } && area.width >= 3;
         let (total, option, default) = if vertical {
             (area.width, b"split-view-width".as_slice(), 50)
         } else {
@@ -1538,11 +1535,16 @@ impl Browser {
             })
             .unwrap_or((u32::from(total) * default / 100) as u16);
         let child = child.clamp(1, total.saturating_sub(1).max(1));
-        let constraints = [Constraint::Length(total - child), Constraint::Length(child)];
         if vertical {
-            Layout::horizontal(constraints).areas(area)
+            let child = child.max(2);
+            let left = total - child;
+            [
+                Rect::new(area.x, area.y, left, area.height),
+                Rect::new(area.x + left + 1, area.y, child - 1, area.height),
+            ]
         } else {
-            Layout::vertical(constraints).areas(area)
+            Layout::vertical([Constraint::Length(total - child), Constraint::Length(child)])
+                .areas(area)
         }
     }
 
@@ -1563,7 +1565,24 @@ impl Browser {
     }
 
     pub(super) fn render(&self, views: &mut [AppView; 2], frame: &mut Frame<'_>, colors: u32) {
-        for (i, (view, area)) in views.iter_mut().zip(self.areas(frame.area())).enumerate() {
+        let areas = self.areas(frame.area());
+        if !areas[0].is_empty() && !areas[1].is_empty() && areas[1].x > areas[0].right() {
+            let divider = if matches!(
+                self.config.value(b"line-graphics"),
+                Some(b"utf-8" | b"utf8")
+            ) {
+                "│"
+            } else {
+                "|"
+            };
+            let x = areas[0].right();
+            for y in areas[0].y..areas[0].bottom().saturating_sub(1) {
+                frame
+                    .buffer_mut()
+                    .set_string(x, y, divider, ratatui::style::Style::default());
+            }
+        }
+        for (i, (view, area)) in views.iter_mut().zip(areas).enumerate() {
             if let Some(pane) = &self.panes[i]
                 && !area.is_empty()
             {
