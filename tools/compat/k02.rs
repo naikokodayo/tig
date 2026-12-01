@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::{fs::symlink, process::ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+
+const UPSTREAM: &str = "d0e095978f15f90f273cb3dc7c496d65d290afe6";
+const PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear()
+        .env("PATH", PATH)
+        .env("LANG", "en_US.UTF-8")
+        .env("TERM", "xterm-256color")
+        .env("SHELL", "/bin/sh")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    cmd
+}
+
+fn log_status(cmd: &mut Command, path: &Path) -> io::Result<ExitStatus> {
+    let mut log = File::create(path)?;
+    writeln!(log, "{cmd:?}")?;
+    let status = cmd
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .status()?;
+    writeln!(log, "\nexit: {status}")?;
+    Ok(status)
+}
+
+fn require(status: ExitStatus, message: &str) -> io::Result<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("{message}: {status}")))
+    }
+}
+
+fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Outcome {
+    code: Option<i32>,
+    ok: usize,
+    fail: usize,
+    skip: Option<Vec<u8>>,
+    skipped_cases: Vec<OsString>,
+}
+
+impl Outcome {
+    fn state(&self) -> &'static str {
+        match self.code {
+            None => "not-run",
+            Some(_) if self.fail > 0 || self.code != Some(0) => "failed",
+            Some(0) if self.skip.is_some() => "skipped",
+            Some(0) if self.ok > 0 => "passed",
+            Some(0) => "not-reached",
+            Some(_) => unreachable!(),
+        }
+    }
+
+    fn matches(&self, baseline: &Self) -> bool {
+        matches!(self.state(), "passed" | "skipped") && self == baseline
+    }
+}
+
+fn outcome(source: &Path, path: &str) -> io::Result<Outcome> {
+    let dir = source
+        .join("test/tmp")
+        .join(path.strip_prefix("test/").unwrap());
+    let code = read_optional(&dir.join(".k02-exit"))?
+        .map(|value| {
+            String::from_utf8_lossy(&value)
+                .trim()
+                .parse()
+                .map_err(io::Error::other)
+        })
+        .transpose()?;
+    let result = read_optional(&dir.join(".test-result"))?.unwrap_or_default();
+    let mut ok = 0;
+    let mut fail = 0;
+    for line in result.split(|&byte| byte == b'\n') {
+        let line = line.trim_ascii_start();
+        ok += usize::from(line.starts_with(b"[OK]"));
+        fail += usize::from(line.starts_with(b"[FAIL]"));
+    }
+    let mut skipped_cases = Vec::new();
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir)? {
+            let name = entry?.file_name();
+            if name
+                .as_encoded_bytes()
+                .starts_with(b".test-skipped-subtest-")
+            {
+                skipped_cases.push(name);
+            }
+        }
+    }
+    skipped_cases.sort();
+    Ok(Outcome {
+        code,
+        ok,
+        fail,
+        skip: read_optional(&dir.join(".test-skipped"))?,
+        skipped_cases,
+    })
+}
+
+// Each Makefile recipe calls this executable via TEST_SHELL. Keep shell exits
+// independently of the aggregate assertion count and upstream make status.
+fn test_shell(path: &OsStr) -> io::Result<u8> {
+    let path = Path::new(path);
+    let graph_only = path.starts_with("test/graph")
+        && path.file_name() != Some(OsStr::new("gh-490-heap-buffer-overflow-test"));
+    if graph_only && env::var_os("K02_WITHOUT_GRAPH").is_some() {
+        return Ok(0);
+    }
+    let status = Command::new("/bin/sh").arg(path).status()?;
+    let code = status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap());
+    let dir = Path::new("test/tmp").join(path.strip_prefix("test").map_err(io::Error::other)?);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(".k02-exit"), format!("{code}\n"))?;
+    Ok(u8::try_from(code).map_err(io::Error::other)?)
+}
+
+fn extract(archive: &Path, source: &Path) -> io::Result<()> {
+    fs::create_dir(source)?;
+    require(
+        command("/usr/bin/tar")
+            .arg("-xf")
+            .arg(archive)
+            .current_dir(source)
+            .status()?,
+        "extract frozen source",
+    )
+}
+
+fn run_suite(
+    root: &Path,
+    source: &Path,
+    name: &str,
+    candidate: Option<&Path>,
+    graph: Option<&Path>,
+) -> io::Result<ExitStatus> {
+    let home = root.join(format!("{name}-home"));
+    fs::create_dir(&home)?;
+    let runner = env::current_exe()?.canonicalize()?;
+    let mut make = command("/usr/bin/script");
+    make.args([
+        "-q",
+        "/dev/null",
+        "/usr/bin/make",
+        "-k",
+        "test",
+        "V=1",
+        "CC=/usr/bin/clang",
+    ])
+    .env("K02_TEST_SHELL", "1")
+    .env("TEST_OPTS", "verbose")
+    .env("HOME", home)
+    .env("GIT_CEILING_DIRECTORIES", root)
+    .current_dir(source)
+    .arg(format!("TEST_SHELL={}", runner.display()));
+    if let Some(tig) = candidate {
+        let bin = root.join("candidate-bin");
+        fs::create_dir(&bin)?;
+        symlink(tig, bin.join("tig"))?;
+        if let Some(graph) = graph {
+            symlink(graph, bin.join("test-graph"))?;
+        } else {
+            make.env("K02_WITHOUT_GRAPH", "1");
+        }
+        make.env("PATH", format!("{}:{PATH}", bin.display())).args([
+            "SYSTEM_TIG=1",
+            "-o",
+            "test/tools/test-graph",
+        ]);
+    }
+    log_status(&mut make, &root.join(format!("{name}.log")))
+}
+
+fn safe_path(path: &Path) -> bool {
+    path.as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(byte))
+}
+
+fn executable(path: &OsStr) -> io::Result<PathBuf> {
+    let path = Path::new(path).canonicalize()?;
+    require(
+        command("/bin/test")
+            .arg("-x")
+            .arg(&path)
+            .arg("-a")
+            .arg("-f")
+            .status()?,
+        "expected executable file",
+    )?;
+    Ok(path)
+}
+
+fn run(args: &[OsString]) -> io::Result<u8> {
+    if !(1..=3).contains(&args.len()) || !cfg!(target_os = "macos") {
+        return Err(io::Error::other(
+            "macOS usage: k02 NEW-RUN-DIR [CANDIDATE-TIG [CANDIDATE-TEST-GRAPH]]",
+        ));
+    }
+    let root = Path::new(&args[0]);
+    let parent = root
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let root = parent.canonicalize()?.join(
+        root.file_name()
+            .ok_or_else(|| io::Error::other("expected new run directory"))?,
+    );
+    if !safe_path(&root) || !safe_path(&env::current_exe()?.canonicalize()?) {
+        return Err(io::Error::other(
+            "run and runner paths must use only ASCII letters, digits, /._-",
+        ));
+    }
+    let candidate = args.get(1).map(|p| executable(p)).transpose()?;
+    let graph = args.get(2).map(|p| executable(p)).transpose()?;
+    fs::create_dir(&root)?;
+
+    let archive = root.join("upstream.tar");
+    require(
+        command("/usr/bin/git")
+            .args(["archive", "--format=tar", UPSTREAM])
+            .stdout(File::create(&archive)?)
+            .status()?,
+        "git archive frozen upstream",
+    )?;
+    let inventory = command("/usr/bin/git")
+        .args(["ls-tree", "-r", "--name-only", UPSTREAM, "--", "test"])
+        .output()?;
+    require(inventory.status, "list frozen tests")?;
+    let inventory = String::from_utf8(inventory.stdout).map_err(io::Error::other)?;
+    let mut tests: Vec<_> = inventory.lines().filter(|p| p.ends_with("-test")).collect();
+    tests.sort_unstable();
+    assert_eq!(tests.len(), 158);
+    fs::write(root.join("inventory.txt"), tests.join("\n") + "\n")?;
+
+    let c = root.join("c");
+    extract(&archive, &c)?;
+    let baseline_status = run_suite(&root, &c, "c", None, None)?;
+    let rust = root.join("candidate");
+    let candidate_status = if let Some(tig) = candidate.as_deref() {
+        extract(&archive, &rust)?;
+        Some(run_suite(
+            &root,
+            &rust,
+            "candidate",
+            Some(tig),
+            graph.as_deref(),
+        )?)
+    } else {
+        None
+    };
+
+    let mut tsv = File::create(root.join("results.tsv"))?;
+    writeln!(
+        tsv,
+        "script\tsuite\tstate\tshell_exit\tok\tfail\tskipped_cases\tmatches_c"
+    )?;
+    let mut success =
+        baseline_status.success() && candidate_status.map_or(true, |status| status.success());
+    for path in tests {
+        let baseline = outcome(&c, path)?;
+        let candidate = outcome(&rust, path)?;
+        for (suite, result) in [("c", &baseline), ("candidate", &candidate)] {
+            let mut state = result.state();
+            let matched = if suite == "c" {
+                success &= matches!(state, "passed" | "skipped");
+                "-".to_owned()
+            } else if candidate_status.is_some() {
+                let matched = result.matches(&baseline);
+                if state == "passed" && result.ok < baseline.ok {
+                    state = "not-reached";
+                }
+                success &= matched;
+                matched.to_string()
+            } else {
+                continue;
+            };
+            writeln!(
+                tsv,
+                "{path}\t{suite}\t{}\t{}\t{}\t{}\t{}\t{matched}",
+                state,
+                result.code.map(|code| code.to_string()).unwrap_or_default(),
+                result.ok,
+                result.fail,
+                result.skipped_cases.len()
+            )?;
+        }
+    }
+    Ok(u8::from(!success))
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let result = if env::var_os("K02_TEST_SHELL").is_some() && args.len() == 1 {
+        test_shell(&args[0])
+    } else {
+        run(&args)
+    };
+    match result {
+        Ok(code) => code.into(),
+        Err(err) => {
+            eprintln!("k02: {err}");
+            2.into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_partial_assertions_cannot_match() {
+        let mut result = Outcome {
+            code: None,
+            ok: 0,
+            fail: 0,
+            skip: None,
+            skipped_cases: vec![],
+        };
+        assert_eq!(result.state(), "not-run");
+        result.code = Some(0);
+        assert_eq!(result.state(), "not-reached");
+        assert!(!result.matches(&result));
+        result.ok = 1;
+        let baseline = Outcome { ok: 2, ..result };
+        let partial = Outcome {
+            skip: None,
+            ok: 1,
+            skipped_cases: vec![],
+            ..baseline
+        };
+        assert_eq!(partial.state(), "passed");
+        assert!(!partial.matches(&baseline));
+    }
+}
