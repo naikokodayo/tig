@@ -56,3 +56,22 @@ tree、grep 和 refs 读取 C03 的列顺序、显示状态、`width` 和 `maxwi
 - R01 的 11 个冻结脚本在两侧各通过 36 条断言，comment/search 的九份屏幕逐字节一致。图工具两侧各通过 23 条断言，ASan 专属脚本按原规则跳过。
 
 复验目录为 `/tmp/tig-k01-r01-merge.MiWLm3`，保存两侧 TSV、冻结测试树、运行命令、构建日志及配对 PTY。Rust 发布产物 `tig` SHA-256 为 `95a1a7bb52afc52b3491f9b8286096c7994ecfa08954b8e961fb2774a93619f0`，`test-graph` 为 `50c99993a64e902fcbb3d56b90ca8f599062818c6d5b29f44475078c782f3239`。
+
+## W02 屏幕布局复验
+
+在 `87e7174c6f411d3cd8a7dacc78e3a5e4fd0bb009` 的发布产物上复现 W02 六脚本的 24 条屏幕失败。竖分栏现在从共用视口中预留一列，Git diff 统计宽度、实时绘制、导出正文和标题均使用剩余窗格宽度。行号栏的 diff/stage 默认分隔符为 `|`，显式 UTF-8 模式使用 `│`。导出保留上游对全空行的一格填充。
+
+- 六个编辑器脚本从 Rust 34/58 恢复到 58/58。24 份原失败屏幕和六份 `editor.log` 均与冻结 C 逐字节一致。附加的 diff 折行、blob 折行和 tab-size 原断言也通过。
+- `test/diff/line-number-test` 在 C 通过，Rust 仍显示 `echo 6`，C 显示 `echo 1`。固定 C 从主历史的暂存变更项打开 stage，当前 Rust 仍从提交行打开普通 diff。该选择由主历史变更项工作负责。
+- Rust 1.97.0 在 macOS arm64 使用 `--locked --offline --release --target aarch64-apple-darwin` 构建及测试，29 条单测通过。8 个配对 K01 PTY 和 C03 冒烟通过。
+- W01 和 W02 真实 PTY 全套通过，含 W01/W02 交叉场景。W02 驱动的长路径首次复跑让确认提示在 100 列处截断，随后用同一驱动的短路径副本完成复验，结果保存在 `w02-short-pty`。
+
+证据目录 `/tmp/tig-k01-layout.KmIOA2` 保存 C、基线 Rust、修复后 Rust 的原测试树、屏幕、编辑器日志、PTY 和 `results.tsv`。冻结复跑沿用 W02 的 `replay.sh`，未修改原断言。基线及修复后的 Rust 发布产物 SHA-256 分别为 `9f94f62003df27ea7b2a025e21729239f55b4925840c53737c9ef82f58156d6e` 和 `35aad39145af1d77c69c98bec02a7bd573ac5d42daef7a1425c50111dcd03e66`。
+
+## R01 与 W02 分栏合并复验
+
+双父依次为 `e7e0eee82ee6a23e5f48ab801eb108b66c94b72d` 和 `01f137be2aafd41eecd0ceb93244010058268342`。主历史继续使用独立的窗格宽度。竖分栏在共享布局中预留一列，绘制和导出使用同一可用宽度。历史分栏的文本导出保持原 ACS 行号表示，实时绘制保持 K01 的分隔符语义。
+
+- Rust 1.97 锁定离线 arm64 release 的 30 条生产单测通过。冻结 `width` 54/54、`truncation` 14/14、`main/vertical-lines` 3/3、`main/merge` 1/1。此前 36 条断言仍全过，8 份宽度和 9 份 comment/search 屏幕与固定 C 逐字节一致。
+- W02 六项分别通过 `diff/editor` 15/15、`diff/submodule-editor` 16/16、`diff/submodule-editor-diffstat` 3/3、`diff/worktree-editor` 16/16、`status/submodule-editor` 4/4、`status/worktree-editor` 4/4。原 24 份差异屏幕全部与 C 逐字节相同。
+- C02 会话、W01、固定短路径 W02 驱动及其 W01/W02 交叉 PTY 通过。十万提交在已收到 71 行时绘出首屏，完整尾跳。独立延迟 Git 验证首条在 Git 退出前显示，退出时进程回收。证据位于 `/tmp/tig-r01-k01.OfCrins7`，W02 短路径记录位于 `/tmp/tkw.8Ilj8h/out`。产物 SHA-256 为 `57016521d7a3b306c9e67110c075ea91b5be70b243c9017142be2bccd0a1c2a2`。本轮只做功能复验。

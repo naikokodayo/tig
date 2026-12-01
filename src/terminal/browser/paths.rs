@@ -1341,8 +1341,7 @@ impl Browser {
                     return Ok(true);
                 };
                 let width = if self.panes[0].is_some() && self.viewport.height >= 4 {
-                    let [parent, child] = self.split_areas(self.viewport);
-                    child.width.saturating_sub(u16::from(child.x > parent.x))
+                    self.split_areas(self.viewport)[1].width
                 } else {
                     self.viewport.width
                 };
