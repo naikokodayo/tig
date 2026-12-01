@@ -257,9 +257,25 @@ pub(in crate::terminal) fn history_decorations(
     context: &Context,
     config: &Config,
 ) -> io::Result<HashMap<Arc<str>, String>> {
+    history_ref_snapshot(context, config).map(|(decorations, _)| decorations)
+}
+
+pub(super) fn history_ref_snapshot(
+    context: &Context,
+    config: &Config,
+) -> io::Result<(
+    HashMap<Arc<str>, String>,
+    std::collections::HashSet<Arc<str>>,
+)> {
     let mut decorations = HashMap::<_, String>::new();
     let mut replaced = std::collections::HashSet::new();
-    for item in named_refs(context, config)? {
+    let names = named_refs(context, config)?;
+    let tags = names
+        .iter()
+        .filter(|item| matches!(item.rank, 5 | 6))
+        .map(|item| item.oid.clone())
+        .collect();
+    for item in names {
         if !item.visible || (item.rank == 8 && !replaced.insert(item.oid.clone())) {
             continue;
         }
@@ -291,7 +307,7 @@ pub(in crate::terminal) fn history_decorations(
         text.push_str(right);
         text.push(' ');
     }
-    Ok(decorations)
+    Ok((decorations, tags))
 }
 
 fn list(
@@ -652,7 +668,9 @@ impl PaneState {
         let (mut parser, args) =
             History::command(options.clone(), &[revision.clone(), "--".into()], false);
         if options.refs {
-            parser.decorations = history_decorations(context, config)?;
+            let (decorations, tags) = history_ref_snapshot(context, config)?;
+            parser.decorations = decorations;
+            parser.tags = Some(tags);
         }
         self.history = Some(parser);
         self.source = Source::Git { args, stdin: false };

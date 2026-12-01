@@ -12,24 +12,63 @@ pub(super) const SHOW_ARGS: &[&str] = &[
     "--patch-with-stat",
 ];
 
-pub(super) fn refs(decoration: &str) -> String {
-    decoration
-        .trim_end_matches(')')
+pub(super) fn refs(decoration: &str, formats: &[Vec<u8>]) -> String {
+    let mut refs = decoration
+        .strip_suffix(')')
+        .unwrap_or(decoration)
         .split(", ")
         .map(|name| {
             if let Some(tag) = name.strip_prefix("tag: ") {
-                format!("<{tag}>")
+                (3, "tag", tag, ("<", ">"))
+            } else if let Some(head) = name.strip_prefix("HEAD -> ") {
+                (0, "branch", head, ("[", "]"))
+            } else if name.contains('/') {
+                (2, "remote", name, ("{", "}"))
             } else {
-                let name = name.strip_prefix("HEAD -> ").unwrap_or(name);
-                if name.contains('/') {
-                    format!("{{{name}}}")
-                } else {
-                    format!("[{name}]")
-                }
+                (1, "branch", name, ("[", "]"))
             }
+        })
+        .collect::<Vec<_>>();
+    refs.sort_by(|a, b| {
+        a.0.cmp(&b.0).then_with(|| {
+            if a.0 == 1 {
+                a.2.cmp(b.2)
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
+    refs.into_iter()
+        .filter_map(|(_, kind, name, fallback)| {
+            let (left, right) = formats
+                .iter()
+                .rev()
+                .find_map(|word| {
+                    let index = word
+                        .windows(kind.len())
+                        .position(|part| part == kind.as_bytes())?;
+                    let (left, right) = (&word[..index], &word[index + kind.len()..]);
+                    Some((
+                        std::str::from_utf8(left).ok()?,
+                        std::str::from_utf8(right).ok()?,
+                    ))
+                })
+                .unwrap_or(fallback);
+            (left != "hide:" || !right.is_empty()).then(|| format!("{left}{name}{right}"))
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// --long identifies exact tags without a separate lookup. Tig omits their description.
+pub(super) fn describe(text: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(text.strip_suffix(b"\n").unwrap_or(text)).ok()?;
+    let (tag_distance, hash) = text.rsplit_once("-g")?;
+    let (_, distance) = tag_distance.rsplit_once('-')?;
+    (distance.parse::<usize>().ok()? > 0
+        && !hash.is_empty()
+        && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(text)
 }
 
 pub(super) fn commit(line: &[u8]) -> Option<&str> {
@@ -66,6 +105,19 @@ struct File {
 }
 
 impl Patch {
+    pub(super) fn insert_row(&mut self, row: usize) {
+        let shift = |index: &mut usize| *index += usize::from(*index >= row);
+        for commit in &mut self.commits {
+            shift(&mut commit.start);
+            commit.stat.iter_mut().for_each(shift);
+            for file in &mut commit.files {
+                shift(&mut file.start);
+                file.lines.iter_mut().for_each(|(index, _, _)| shift(index));
+                file.hunks.iter_mut().for_each(|(index, _)| shift(index));
+            }
+        }
+    }
+
     pub(super) fn read(&mut self, row: usize, line: &[u8]) {
         let oid = commit(line);
         if self.commits.is_empty() || oid.is_some() {
@@ -403,6 +455,20 @@ pub(super) fn pathname(path: &[u8], prefix: &[u8]) -> Option<OsString> {
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn describe_omits_exact_tags_and_preserves_ref_order_after_filtering() {
+        assert_eq!(describe(b"v1.0-13-g5cb3412\n"), Some("v1.0-13-g5cb3412"));
+        assert_eq!(describe(b"v1.0-0-g5cb3412\n"), None);
+        assert_eq!(describe(b""), None);
+        assert_eq!(
+            refs(
+                "HEAD -> main, zzz, origin/main, aaa, tag: v1)",
+                &[b"hide:remote".to_vec()]
+            ),
+            "[main], [aaa], [zzz], <v1>"
+        );
+    }
 
     #[test]
     fn stat_jump_and_hunk_origins_preserve_git_path_bytes() {

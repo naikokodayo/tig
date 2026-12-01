@@ -110,6 +110,11 @@ struct PaneState {
     raw_history: history::RawHistory,
     log_refs: std::collections::HashMap<Arc<str>, String>,
     history_diff_refs: Option<String>,
+    diff_formats: Vec<Vec<u8>>,
+    diff_has_tags: Option<bool>,
+    diff_exact_tag: bool,
+    diff_raw_refs: bool,
+    diff_describe: Option<Vec<u8>>,
     references: Option<references::References>,
     reference_history_revision: Option<OsString>,
     initial_history: bool,
@@ -166,6 +171,11 @@ impl PaneState {
             raw_history: Default::default(),
             log_refs: Default::default(),
             history_diff_refs: None,
+            diff_formats: Vec::new(),
+            diff_has_tags: None,
+            diff_exact_tag: false,
+            diff_raw_refs: false,
+            diff_describe: None,
             references: None,
             reference_history_revision: None,
             initial_history: false,
@@ -226,7 +236,9 @@ impl PaneState {
         }
         if self.format == Format::History {
             let (mut history, command) = History::command(options.clone(), &input, *stdin);
-            history.decorations = references::history_decorations(context, config)?;
+            let (decorations, tags) = references::history_ref_snapshot(context, config)?;
+            history.decorations = decorations;
+            history.tags = Some(tags);
             self.history = Some(history);
             *args = command;
         } else {
@@ -373,18 +385,26 @@ impl PaneState {
                 if self.format != Format::Blob {
                     self.patch.read(self.rows.len(), bytes);
                 }
-                if self.format == Format::Diff
-                    && let Some((commit, refs)) = line.split_once(" (")
-                    && commit.starts_with("commit ")
-                {
+                if self.label == "diff" && diff::commit(bytes).is_some() {
+                    let (commit, decoration) = line
+                        .split_once(" (")
+                        .map_or((line.as_ref(), None), |(commit, refs)| (commit, Some(refs)));
+                    if self.rows.is_empty() {
+                        self.diff_raw_refs = decoration.is_some();
+                    }
+                    let refs = if self.rows.is_empty() {
+                        self.history_diff_refs.clone()
+                    } else {
+                        None
+                    }
+                    .unwrap_or_else(|| {
+                        decoration
+                            .map_or_else(String::new, |refs| diff::refs(refs, &self.diff_formats))
+                    });
                     self.rows.push(Row {
                         oid: None,
                         text: commit.into(),
                     });
-                    let refs = self
-                        .history_diff_refs
-                        .as_deref()
-                        .map_or_else(|| diff::refs(refs), str::to_owned);
                     if !refs.is_empty() {
                         self.rows.push(Row {
                             oid: None,
@@ -481,6 +501,79 @@ impl PaneState {
         self.initial_history = false;
         self.partial.clear();
         self.finish();
+    }
+
+    fn describe_command(&self, context: &Context) -> Option<Command> {
+        if self.label != "diff"
+            || self.stage.is_some()
+            || self.diff_exact_tag
+            || self.diff_has_tags == Some(false) && std::env::var_os("TIG_LS_REMOTE").is_none()
+            || self
+                .rows
+                .first()
+                .and_then(|row| diff::commit(row.text.as_bytes()))
+                .is_none()
+        {
+            return None;
+        }
+        let target = self.diff_revision.as_deref().unwrap_or("HEAD");
+        let mut command = context.read_only_command(["describe", "--tags", "--long", target]);
+        command.env("LC_ALL", "C");
+        if let Some((root, _)) = &self.blame_diff_path {
+            command.current_dir(root);
+        }
+        Some(command)
+    }
+
+    fn finish_describe(&mut self, data: &[u8], output: &crate::git::OutputStatus) {
+        let text = output
+            .status
+            .success()
+            .then(|| diff::describe(data))
+            .flatten();
+        if let Some(row) = self
+            .rows
+            .get_mut(1)
+            .filter(|row| row.text.starts_with("Refs: "))
+        {
+            if let Some(text) = text {
+                row.text.push_str(", ");
+                row.text.push_str(text);
+            }
+            return;
+        }
+        // C emits no refs row when the refs on this commit are all hidden.
+        if self.diff_raw_refs
+            || self
+                .history_diff_refs
+                .as_ref()
+                .is_some_and(|refs| !refs.is_empty())
+        {
+            return;
+        }
+        let has_tags = self.diff_has_tags == Some(true)
+            || output.status.success()
+            || output
+                .stderr
+                .windows(b"No tags can describe".len())
+                .any(|window| window == b"No tags can describe");
+        if !has_tags {
+            return;
+        }
+        self.rows.insert(
+            1,
+            Row {
+                oid: None,
+                text: format!("Refs: {}", text.unwrap_or_default()),
+            },
+        );
+        self.patch.insert_row(1);
+        self.highlight_colors = std::mem::take(&mut self.highlight_colors)
+            .into_iter()
+            .map(|(index, colors)| (index + usize::from(index >= 1), colors))
+            .collect();
+        self.position += usize::from(self.position >= 1);
+        self.top += usize::from(self.top >= 1);
     }
 
     fn reference(&self) -> Option<std::borrow::Cow<'_, str>> {
@@ -877,6 +970,9 @@ impl Browser {
         pane.pending_line = launch.initial_line;
         pane.center_selection = format == Format::Log && launch.initial_line.is_some();
         pane.center_diff_selection = format == Format::Diff && launch.initial_line.is_some();
+        if pane.label == "diff" {
+            pane.diff_formats = config.values(b"reference-format").to_vec();
+        }
         let (sender, events) = sync_channel(8);
         let prompt_history = prompt_history::History::load(&config, &context.cwd);
         let mut app = Self {
@@ -1006,6 +1102,11 @@ impl Browser {
     fn start_diff_read(&mut self, pane: &mut PaneState, command: Command) -> io::Result<()> {
         pane.highlight = None;
         pane.highlight_colors.clear();
+        if pane.label == "diff" {
+            pane.diff_formats = self.config.values(b"reference-format").to_vec();
+            pane.diff_raw_refs = false;
+            pane.diff_describe = None;
+        }
         if let Some(filter) = self.diff_filter(pane) {
             self.start_highlight(pane, Some(command), filter)
         } else {
@@ -1050,8 +1151,21 @@ impl Browser {
             match pane.input.as_mut().unwrap().read(&mut bytes) {
                 Ok(0) => {
                     pane.finish();
+                    let describe = pane.describe_command(&self.context);
                     if pane.format == Format::Raw && pane.rows.is_empty() {
                         return Err(io::Error::other("No revisions match the given arguments."));
+                    }
+                    if let Some(command) = describe
+                        && let Ok(process) = ReadProcess::spawn(
+                            self.next_id + 1,
+                            command,
+                            self.sender.clone(),
+                            Arc::clone(&self.wake),
+                        )
+                    {
+                        self.next_id += 1;
+                        pane.command = Some((self.next_id, process));
+                        pane.diff_describe = Some(Vec::new());
                     }
                 }
                 Ok(n) => pane.batch(&bytes[..n]),
@@ -1086,6 +1200,22 @@ impl Browser {
                 .chain(self.help.iter_mut().filter_map(|help| help.saved.as_mut()))
                 .nth(index)
                 .unwrap();
+            if let Some(data) = pane.diff_describe.as_mut() {
+                match event.kind {
+                    ReadEventKind::Batch(bytes) => data.extend_from_slice(&bytes),
+                    ReadEventKind::Finished(output) => {
+                        let data = pane.diff_describe.take().unwrap();
+                        pane.finish();
+                        pane.finish_describe(&data, &output);
+                    }
+                    ReadEventKind::Error(_) => {
+                        pane.diff_describe = None;
+                        pane.finish();
+                    }
+                }
+                changed = true;
+                continue;
+            }
             match event.kind {
                 ReadEventKind::Batch(bytes) => {
                     if !pane.tree_notes_batch(&bytes) {
@@ -1122,17 +1252,37 @@ impl Browser {
                         }
                         return Err(io::Error::other(output));
                     }
-                    if output.status.success()
-                        && let Some(command) = pane.tree_notes_command(&self.context, &self.config)
-                    {
-                        let load = self.start(command)?;
-                        self.panes
+                    let extra = output
+                        .status
+                        .success()
+                        .then(|| {
+                            if let Some(command) = pane.describe_command(&self.context) {
+                                Some((command, true))
+                            } else {
+                                pane.tree_notes_command(&self.context, &self.config)
+                                    .map(|command| (command, false))
+                            }
+                        })
+                        .flatten();
+                    if let Some((command, describe)) = extra {
+                        let load = match self.start(command) {
+                            Ok(load) => Some(load),
+                            Err(_) if describe => None,
+                            Err(error) => return Err(error),
+                        };
+                        let pane = self
+                            .panes
                             .iter_mut()
                             .flatten()
                             .chain(self.help.iter_mut().filter_map(|help| help.saved.as_mut()))
                             .nth(index)
-                            .unwrap()
-                            .command = Some(load);
+                            .unwrap();
+                        if let Some(load) = load {
+                            pane.command = Some(load);
+                            if describe {
+                                pane.diff_describe = Some(Vec::new());
+                            }
+                        }
                     }
                 }
                 ReadEventKind::Error(error) => return Err(error),
@@ -1316,10 +1466,15 @@ impl Browser {
             self.context.command(args, false)
         };
         let mut pane = PaneState::new("diff", Format::Diff, source);
-        pane.history_diff_refs = self.panes[0]
+        let history = self.panes[0]
             .as_ref()
             .filter(|pane| pane.format == Format::History)
-            .and_then(|pane| pane.history.as_ref())
+            .and_then(|pane| pane.history.as_ref());
+        let tags = history.and_then(|history| history.tags.as_ref());
+        pane.diff_has_tags = tags.map(|tags| !tags.is_empty());
+        pane.diff_exact_tag = tags.is_some_and(|tags| tags.contains(oid));
+        pane.history_diff_refs = history
+            .filter(|history| history.tags.is_some())
             .map(|history| {
                 history
                     .decorations

@@ -141,6 +141,7 @@ pub(super) struct History {
     local_widths: [usize; 3],
     widths: [usize; 3],
     pub(super) decorations: HashMap<Arc<str>, String>,
+    pub(super) tags: Option<std::collections::HashSet<Arc<str>>>,
 }
 
 impl History {
@@ -277,6 +278,7 @@ impl History {
             local_widths: [0; 3],
             widths: [0; 3],
             decorations: HashMap::new(),
+            tags: Default::default(),
         }
     }
 
