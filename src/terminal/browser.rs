@@ -210,7 +210,7 @@ impl PaneState {
                     && !*stdin
                     && (!filter || config.enabled(b"show-changes", true))
                     && input.iter().any(|arg| !arg.as_bytes().starts_with(b"-")))
-                .then(|| history::implicit_path_start(context, &input))
+                .then(|| context.implicit_path_start(&input).ok().flatten())
                 .flatten()
             });
         self.history_paths.clear();
@@ -750,6 +750,7 @@ pub(super) struct Browser {
     history_args: Vec<OsString>,
     status_parent: Option<StatusParent>,
     status_cli: bool,
+    status_cli_paths: Option<Vec<OsString>>,
     help: Option<help::Help>,
 }
 
@@ -865,6 +866,7 @@ impl Browser {
             history_args,
             status_parent: None,
             status_cli: launch.view == View::Status,
+            status_cli_paths: None,
             help: None,
         };
         if let Some(kind) = references {

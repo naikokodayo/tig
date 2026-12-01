@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::config::{expand, home_path, words};
+use crate::git::trace::TraceCommand as _;
 use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 use std::{
     ffi::OsStr,
@@ -792,7 +793,7 @@ impl Browser {
         let git_value = |args: &[&str]| {
             self.context
                 .command(args, false)
-                .output()
+                .traced_output()
                 .ok()
                 .filter(|output| output.status.success())
                 .map_or_else(OsString::new, |mut output| {
@@ -1244,7 +1245,7 @@ fn export_area(area: Rect) -> Rect {
 impl External {
     pub(in crate::terminal) fn run(&mut self, script: bool) -> io::Result<Option<String>> {
         if self.echo {
-            let output = self.command.stdin(Stdio::null()).output()?;
+            let output = self.command.stdin(Stdio::null()).traced_output()?;
             let text = if output.stdout.is_empty() {
                 &output.stderr
             } else {
@@ -1264,7 +1265,7 @@ impl External {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
         }
-        let status = self.command.status()?;
+        let status = self.command.traced_status()?;
         Ok((!status.success()).then(|| format!("Command failed ({status})")))
     }
 }

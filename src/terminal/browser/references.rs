@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // View semantics adapted from Tig's refs.c, reflog.c and stash.c (Jonas Fonseca).
 use super::*;
+use crate::git::trace::TraceCommand as _;
 use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt};
 use unicode_width::UnicodeWidthStr;
 
@@ -32,7 +33,7 @@ struct Entry {
 }
 
 fn git(context: &Context, args: &[OsString]) -> io::Result<Vec<u8>> {
-    let output = context.read_only_command(args).output()?;
+    let output = context.read_only_command(args).traced_output()?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -133,7 +134,7 @@ fn named_refs(context: &Context, config: &Config) -> io::Result<Vec<NamedRef>> {
         return Ok(Vec::new());
     }
     let symbolic = |args: &[&str]| -> io::Result<Vec<u8>> {
-        let output = context.read_only_command(args).output()?;
+        let output = context.read_only_command(args).traced_output()?;
         Ok(output.stdout)
     };
     let head = symbolic(&["symbolic-ref", "-q", "HEAD"])?;

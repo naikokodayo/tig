@@ -6,6 +6,7 @@ use super::{
     *,
 };
 use crate::git::checked;
+use crate::git::trace::TraceCommand as _;
 use std::{
     ffi::{CStr, CString, OsStr},
     fs::{self, FileTimes, OpenOptions},
@@ -231,7 +232,9 @@ impl Browser {
             .stage_status()
             .ok_or_else(|| invalid("Open the status view and select a file"))?;
         let show_untracked = self.config.enabled(b"status-show-untracked-files", true);
-        status.fresh_changes(&checked(self.status_command(show_untracked).output()?)?)
+        status.fresh_changes(&checked(
+            self.status_command(show_untracked).traced_output()?,
+        )?)
     }
 
     fn apply_stage_write(&self, write: &WriteSelection) -> io::Result<()> {
@@ -242,7 +245,7 @@ impl Browser {
         let index_path = checked(
             self.context
                 .read_only_command(["rev-parse", "--path-format=absolute", "--git-path", "index"])
-                .output()?,
+                .traced_output()?,
         )?;
         let index = PathBuf::from(OsStr::from_bytes(
             index_path
@@ -256,7 +259,8 @@ impl Browser {
             || !write.changes.iter().all(|change| group.contains(change))
             || match &write.preview {
                 Some(preview) => {
-                    &checked(self.stage_command(&write.selection, true).output()?)? != preview
+                    &checked(self.stage_command(&write.selection, true).traced_output()?)?
+                        != preview
                 }
                 None => false,
             }
@@ -306,7 +310,7 @@ impl Browser {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .spawn()?;
+                .traced_spawn()?;
             let stdin = child.stdin.take().unwrap();
             let (output, written) = std::thread::scope(|scope| {
                 let writer = scope.spawn(move || (&stdin).write_all(patch));
@@ -315,7 +319,7 @@ impl Browser {
             checked(output?)?;
             written?;
         } else {
-            checked(command.output()?)?;
+            checked(command.traced_output()?)?;
         }
         if !write.discard {
             transaction.commit()?;
