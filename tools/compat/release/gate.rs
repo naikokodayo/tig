@@ -71,11 +71,19 @@ fn build(root: &Path, source: &str) -> io::Result<()> {
             .status()?,
         "production SHA must descend from the integrated K02 parent",
     )?;
-    let driver = output(git().args(["rev-parse", &format!("{source}:tools/p01")]))?;
-    check(
-        driver == b"e89107d7f467e2e0f38d82819835b7772bc8ab7b\n",
-        "search driver source does not match the reviewed tree",
-    )?;
+    for (path, object) in [
+        ("tools/p01", "e89107d7f467e2e0f38d82819835b7772bc8ab7b"),
+        (
+            "tools/p03/history.rs",
+            "94787d7a2719009fd32f1f2f64d7c3bbbdf8e668",
+        ),
+    ] {
+        let actual = output(git().args(["rev-parse", &format!("{source}:{path}")]))?;
+        check(
+            actual == format!("{object}\n").as_bytes(),
+            format!("unreviewed search driver input {path}"),
+        )?;
+    }
     fs::write(root.join("production-sha"), commit)?;
     let archive = root.join("production.tar");
     require(
@@ -88,6 +96,7 @@ fn build(root: &Path, source: &str) -> io::Result<()> {
                 "src",
                 "tigrc",
                 "tools/p01",
+                "tools/p03/history.rs",
             ])
             .stdout(File::create(&archive)?)
             .status()?,
@@ -122,14 +131,14 @@ fn build(root: &Path, source: &str) -> io::Result<()> {
     }
     for (name, manifest, bins) in [
         (
-            "product",
-            "Cargo.toml",
-            &["--bin", "tig", "--bin", "test-graph"][..],
-        ),
-        (
             "driver",
             "tools/p01/Cargo.toml",
             &["--bin", "tig-pty-baseline"][..],
+        ),
+        (
+            "product",
+            "Cargo.toml",
+            &["--bin", "tig", "--bin", "test-graph"][..],
         ),
     ] {
         require(
