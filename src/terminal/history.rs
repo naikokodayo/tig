@@ -6,7 +6,12 @@ use crate::{
     config::Config,
     graph::{Graph, Mode},
 };
-use std::{borrow::Cow, collections::HashMap, ffi::OsString, os::unix::ffi::OsStrExt, sync::Arc};
+use std::{
+    collections::HashMap,
+    ffi::{OsStr, OsString},
+    os::unix::ffi::OsStrExt,
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Order {
@@ -42,12 +47,11 @@ pub(super) struct HistoryOptions {
     date_format: String,
     author_date: bool,
     author: Box<[u8]>,
-    author_width: usize,
     committer: Box<[u8]>,
-    committer_width: usize,
     id: bool,
     pub(super) refs: bool,
     utf8: bool,
+    first_parent: bool,
 }
 
 impl Default for HistoryOptions {
@@ -62,12 +66,11 @@ impl Default for HistoryOptions {
             date_format: String::new(),
             author_date: false,
             author: b"full".as_slice().into(),
-            author_width: 0,
             committer: b"no".as_slice().into(),
-            committer_width: 0,
             id: false,
             refs: true,
             utf8: false,
+            first_parent: false,
         }
     }
 }
@@ -99,21 +102,18 @@ impl HistoryOptions {
             column(b"date", b"use-author"),
             Some(b"yes" | b"true" | b"1")
         );
-        let width = |name| {
-            column(name, b"width")
-                .and_then(|n| std::str::from_utf8(n).ok()?.parse::<usize>().ok())
-                .unwrap_or(0)
-                .min(1024)
-        };
         options.author = column(b"author", b"display").unwrap_or(b"full").into();
-        options.author_width = width(b"author");
         options.committer = column(b"committer", b"display").unwrap_or(b"no").into();
-        options.committer_width = width(b"committer");
         options.id = matches!(
             column(b"id", b"display"),
             Some(b"" | b"yes" | b"true" | b"1")
         );
-        options.refs = !disabled(column(b"commit-title", b"refs"));
+        let default_layout = config.values(b"main-view").is_empty();
+        options.refs =
+            column(b"commit-title", b"refs").map_or(default_layout, |value| !disabled(Some(value)));
+        if !default_layout && column(b"commit-title", b"graph").is_none() {
+            options.graph = Mode::Off;
+        }
         options.mailmap = !matches!(value(b"mailmap"), Some(b"no" | b"false" | b"off" | b"0"));
         options.order = match value(b"commit-order") {
             Some(b"default") => Order::Default,
@@ -137,7 +137,7 @@ impl HistoryOptions {
 pub(super) struct History {
     options: HistoryOptions,
     graph: Graph,
-    columns: Vec<[(usize, usize); 3]>,
+    columns: Vec<([(usize, usize); 3], usize)>,
     widths: [usize; 3],
     pub(super) decorations: HashMap<Arc<str>, String>,
 }
@@ -212,19 +212,23 @@ impl History {
     }
 
     fn new(options: HistoryOptions) -> Self {
-        let widths = [0, options.author_width, options.committer_width];
         Self {
             graph: Graph::new(options.graph),
             options,
             columns: Vec::new(),
-            widths,
+            widths: [0; 3],
             decorations: HashMap::new(),
         }
     }
 
     pub(super) fn row(&mut self, line: &[u8]) -> Option<(Arc<str>, String)> {
         let mut fields = line.splitn(9, |&byte| byte == 0);
-        let oid = oid(fields.next()?)?;
+        let name = fields.next()?;
+        let oid = oid(name).or_else(|| {
+            let short = std::str::from_utf8(name).ok()?;
+            ((4..40).contains(&short.len()) && short.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .then(|| Arc::from(short))
+        })?;
         let parents = fields.next()?;
         let mark = fields.next()?;
         let date = String::from_utf8_lossy(fields.next()?);
@@ -234,12 +238,12 @@ impl History {
         let committer_email = String::from_utf8_lossy(fields.next()?);
         let subject = String::from_utf8_lossy(fields.next()?);
         let mut text = String::with_capacity(date.len() + author.len() + subject.len() + 8);
-        if self.options.id {
-            text.push_str(&oid[..7]);
-            text.push(' ');
-        }
         let disabled = |mode: &[u8]| matches!(mode, b"no" | b"false" | b"off" | b"0");
         let mut positions = [(0, 0); 3];
+        if self.options.id {
+            text.push_str(&oid[..oid.len().min(7)]);
+            text.push(' ');
+        }
         if !disabled(&self.options.date) {
             let date = columns::date(
                 &self.options.date,
@@ -247,54 +251,35 @@ impl History {
                 &self.options.date_format,
                 &date,
             );
-            let date_start = text.len();
-            positions[0] = (
-                if self.options.date.as_ref() == b"relative" {
-                    date_start
-                } else {
-                    date_start + date.len()
-                },
-                cells::width(&date),
-            );
+            let start = text.len();
             text.push_str(&date);
+            positions[0] = (start, text.len());
             text.push(' ');
+            self.widths[0] = self.widths[0].max(cells::width(&date));
         }
-        for (column, mode, name, email, width) in [
-            (
-                1,
-                &self.options.author,
-                &author,
-                &email,
-                self.options.author_width,
-            ),
-            (
-                2,
-                &self.options.committer,
-                &committer,
-                &committer_email,
-                self.options.committer_width,
-            ),
+        for (column, mode, name, email) in [
+            (1, &self.options.author, &author, &email),
+            (2, &self.options.committer, &committer, &committer_email),
         ] {
             if !disabled(mode) {
                 let name = columns::author(mode, name, email);
-                let name = if width > 0 {
-                    cells::truncate(&name, width)
-                } else {
-                    &name
-                };
-                text.push_str(name);
-                positions[column] = (text.len(), cells::width(name));
+                let start = text.len();
+                text.push_str(&name);
+                positions[column] = (start, text.len());
                 text.push(' ');
+                self.widths[column] = self.widths[column].max(cells::width(&name));
             }
         }
-        for (width, (_, measured)) in self.widths.iter_mut().zip(positions) {
-            *width = (*width).max(measured);
-        }
-        self.columns.push(positions);
+        self.columns.push((positions, text.len()));
         if self.options.graph != Mode::Off {
             let parents: Vec<_> = parents
                 .split(|&byte| byte == b' ')
                 .filter(|p| !p.is_empty())
+                .take(if self.options.first_parent {
+                    1
+                } else {
+                    usize::MAX
+                })
                 .collect();
             let graph =
                 self.graph
@@ -323,25 +308,61 @@ impl History {
         Some((oid, text))
     }
 
-    pub(super) fn display<'a>(&self, index: usize, text: &'a str) -> Cow<'a, str> {
-        let Some(positions) = self.columns.get(index) else {
-            return Cow::Borrowed(text);
+    pub(super) fn display(
+        &self,
+        row: usize,
+        text: &str,
+        column: &cells::Column,
+        output: &mut String,
+        delimiter: &str,
+        viewport: usize,
+    ) {
+        let Some((positions, title)) = self.columns.get(row) else {
+            return;
         };
-        let mut result = String::new();
-        let mut offset = 0;
-        for (column, &(index, width)) in positions.iter().enumerate() {
-            let padding = self.widths[column].saturating_sub(width);
-            if padding > 0 && index >= offset {
-                result.push_str(&text[offset..index]);
-                result.extend(std::iter::repeat_n(' ', padding));
-                offset = index;
+        let index = match column.name.as_slice() {
+            b"date" => 0,
+            b"author" => 1,
+            b"committer" => 2,
+            b"commit-title" => {
+                output.push_str(&text[*title..]);
+                return;
+            }
+            _ => return,
+        };
+        let (start, end) = positions[index];
+        let value = &text[start..end];
+        let width = self.widths[index];
+        let available = viewport.saturating_sub(cells::width(output) + 1);
+        if index == 0 {
+            cells::field(
+                output,
+                value,
+                column.resolve(width),
+                matches!(
+                    self.options.date.as_ref(),
+                    b"relative" | b"relative-compact"
+                ),
+                "",
+            );
+        } else {
+            let mode = if index == 1 {
+                &self.options.author
+            } else {
+                &self.options.committer
+            };
+            if matches!(mode.as_ref(), b"email" | b"email-user") {
+                cells::field(
+                    output,
+                    value,
+                    column.resolve(width).min(available),
+                    false,
+                    delimiter,
+                );
+            } else {
+                cells::author_fit(value, column, width, output, delimiter, available);
             }
         }
-        if result.is_empty() {
-            return Cow::Borrowed(text);
-        }
-        result.push_str(&text[offset..]);
-        Cow::Owned(result)
     }
 }
 
@@ -390,9 +411,25 @@ fn start<'a>(
             b"--no-graph" if main => options.graph = Mode::Off,
             b"--use-mailmap" | b"--mailmap" => options.mailmap = true,
             b"--no-use-mailmap" | b"--no-mailmap" => options.mailmap = false,
-            b"--follow" if main => {
+            b"--merge" if main => {
+                revisions.push(arg.clone());
+                revisions.push("--boundary".into());
+            }
+            b"--first-parent" if main => {
+                options.first_parent = true;
+                revisions.push(arg.clone());
+            }
+            b"--follow" | b"--no-merges" if main => {
                 options.graph = Mode::Off;
                 revisions.push(arg.clone());
+            }
+            arg if main
+                && (arg.starts_with(b"--author=")
+                    || arg.starts_with(b"--grep=")
+                    || matches!(arg, b"-G" | b"-S" | b"-L")) =>
+            {
+                options.graph = Mode::Off;
+                revisions.push(OsStr::from_bytes(arg).to_os_string());
             }
             b"--pretty" | b"--format" if main => {}
             arg if main && (arg.starts_with(b"--pretty=") || arg.starts_with(b"--format=")) => {}
@@ -480,8 +517,17 @@ mod tests {
             .insert(oid.as_str().into(), "[master] {origin/HEAD} <v1.0> ".into());
         let (_, first) = history.row(fields("作者").as_bytes()).unwrap();
         history.row(fields("Author").as_bytes()).unwrap();
+        let mut rendered = String::new();
+        for column in cells::columns(
+            &Config::default(),
+            b"main-view",
+            100,
+            &[b"date", b"author", b"commit-title"],
+        ) {
+            history.display(0, &first, &column, &mut rendered, "~", 100);
+        }
         assert_eq!(
-            history.display(0, &first),
+            rendered,
             "2010-04-07 05:37 -0500 作者   o [master] {origin/HEAD} <v1.0> Subject"
         );
         assert_eq!(cells::truncate("作者 a", 4), "作者");
@@ -562,6 +608,29 @@ impl RawHistory {
         line: &[u8],
         history: &mut History,
     ) -> Option<(Arc<str>, String)> {
+        if let Some(record) = line
+            .strip_prefix(b"commit ")
+            .filter(|record| record.contains(&0))
+        {
+            let mut fields = record.splitn(4, |&byte| byte == 0);
+            let mut header = fields.next()?.split(|byte| byte.is_ascii_whitespace());
+            let marker = header.next()?;
+            let name = if matches!(marker, b">" | b"<" | b"-") {
+                header.next()?
+            } else {
+                marker
+            };
+            let oid = std::str::from_utf8(name).ok()?.to_owned();
+            let record = RawCommit {
+                oid,
+                author: fields.next()?.into(),
+                committer: fields.next()?.into(),
+                subject: fields.next()?.into(),
+            };
+            let row = record.row(history)?;
+            self.records.push(record);
+            return Some(row);
+        }
         if let Some(oid) = super::diff::commit(line) {
             let previous = self.finish(history);
             self.pending = Some(RawCommit {

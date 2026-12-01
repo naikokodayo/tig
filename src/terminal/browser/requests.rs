@@ -1077,6 +1077,10 @@ impl Browser {
     fn save_display(&mut self, path: &Path, area: Rect) -> io::Result<()> {
         let mut out = io::BufWriter::new(File::create(path)?);
         let areas = self.areas(export_area(area));
+        let history = self.panes[0]
+            .as_ref()
+            .is_some_and(|pane| pane.history.is_some());
+        let export_acs = matches!(self.config.value(b"line-graphics"), None | Some(b"default"));
         let mut panes = [Vec::new(), Vec::new()];
         for (i, pane) in self.panes.iter_mut().enumerate() {
             if let Some(pane) = pane
@@ -1088,7 +1092,17 @@ impl Browser {
                 let width = usize::from(areas[i].width.saturating_sub(separator));
                 pane.configure_display(&self.config, width);
                 pane.align_viewport(width, height);
-                panes[i].extend(pane.visible_rows(width, height).map(|(_, text)| text));
+                panes[i].extend(pane.visible_rows(width, height).map(|(_, mut text)| {
+                    // The upstream text export uses the ACS source byte for the divider.
+                    if history
+                        && export_acs
+                        && pane.number_interval.is_some()
+                        && let Some(offset) = text.find('│')
+                    {
+                        text.replace_range(offset..offset + '│'.len_utf8(), "x");
+                    }
+                    text
+                }));
                 panes[i].resize(height, String::new());
                 if pane.label == "help" {
                     panes[i].push(pane.help_title(areas[i].width, height));

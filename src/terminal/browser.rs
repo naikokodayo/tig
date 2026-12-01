@@ -89,6 +89,7 @@ struct PaneState {
     blob_origin: Option<(Option<String>, OsString)>,
     number_interval: Option<usize>,
     ascii_ref_numbers: bool,
+    history_width: usize,
     center_reference: bool,
     tab_size: usize,
     columns: Vec<cells::Column>,
@@ -139,6 +140,7 @@ impl PaneState {
             blob_origin: None,
             number_interval: None,
             ascii_ref_numbers: false,
+            history_width: usize::MAX,
             center_reference: false,
             tab_size: 8,
             columns: Vec::new(),
@@ -222,6 +224,7 @@ impl PaneState {
             ),
             "grep" => (b"grep-view", &[b"file-name", b"line-number", b"text"]),
             "refs" => (b"refs-view", &[b"date", b"author", b"ref", b"commit-title"]),
+            "main" => (b"main-view", &[b"date", b"author", b"commit-title"]),
             _ => (b"", &[]),
         };
         if !scope.is_empty() {
@@ -247,9 +250,8 @@ impl PaneState {
         if self.label == "help" {
             return;
         }
-        self.ascii_ref_numbers =
-            (self.references.is_some() || self.history.is_some() || self.format == Format::Log)
-                && config.value(b"line-graphics") == Some(b"ascii");
+        self.history_width = width;
+        self.ascii_ref_numbers = config.value(b"line-graphics") == Some(b"ascii");
         let wrap = matches!(
             self.format,
             Format::Text | Format::Diff | Format::Blob | Format::Log
@@ -468,13 +470,45 @@ impl PaneState {
         if self.label == "refs" {
             return self.display_ref_row(i);
         }
-        let text = self
-            .history
-            .as_ref()
-            .map_or(std::borrow::Cow::Borrowed(row.text.as_str()), |history| {
-                history.display(i, &row.text)
-            });
-        let text = clean(&text, self.tab_size);
+        if let Some(history) = &self.history {
+            let mut text = String::new();
+            for column in &self.columns {
+                match column.name.as_slice() {
+                    b"id" => cells::field(
+                        &mut text,
+                        row.oid.as_deref().unwrap_or(""),
+                        column.resolve(self.id_width),
+                        false,
+                        "",
+                    ),
+                    b"line-number" => {
+                        let number = i + 1;
+                        let interval = self.number_interval.unwrap_or(5);
+                        let width = column
+                            .resolve(self.rows.len().to_string().len())
+                            .clamp(3, 9);
+                        let number = if number == 1 || number % interval == 0 {
+                            number.to_string()
+                        } else {
+                            String::new()
+                        };
+                        let divider = if self.ascii_ref_numbers { '|' } else { '│' };
+                        use std::fmt::Write as _;
+                        let _ = write!(text, "{number:>width$}{divider} ");
+                    }
+                    _ => history.display(
+                        i,
+                        &row.text,
+                        column,
+                        &mut text,
+                        &self.truncation,
+                        self.history_width,
+                    ),
+                }
+            }
+            return clean(&text, self.tab_size);
+        }
+        let text = clean(&row.text, self.tab_size);
         match &row.oid {
             _ if self.number_interval.is_some() => {
                 let number = i + 1;
@@ -715,18 +749,12 @@ impl Browser {
         config: Config,
         viewport: Rect,
     ) -> io::Result<Self> {
-        if matches!(launch.stdin, StdinRoute::Raw | StdinRoute::Diff)
-            && context.discover()?.is_none()
-        {
-            return Err(io::Error::other(if launch.stdin == StdinRoute::Raw {
-                "No revisions match the given arguments."
-            } else {
-                "Not a git repository"
-            }));
+        if launch.stdin == StdinRoute::Diff && context.discover()?.is_none() {
+            return Err(io::Error::other("Not a git repository"));
         }
         let launch_args = launch.args.clone();
         let forward = launch.stdin == StdinRoute::Git;
-        let history_args = if matches!(launch.view, View::Main | View::Log) {
+        let history_args = if matches!(launch.view, View::Main | View::Log | View::Pager) {
             launch.args.clone()
         } else {
             Vec::new()
@@ -1312,9 +1340,12 @@ impl Browser {
         let Some(current) = self.panes[0].as_ref() else {
             return Ok(());
         };
-        if !matches!(current.source, Source::Git { stdin: false, .. })
-            || !matches!(current.format, Format::History | Format::Log)
-        {
+        let history = matches!(current.source, Source::Git { stdin: false, .. })
+            && matches!(current.format, Format::History | Format::Log);
+        let from_pager = format == Format::History
+            && current.label == "pager"
+            && self.context.discover()?.is_some();
+        if !history && !from_pager {
             return Ok(());
         }
         if current.format != format {
