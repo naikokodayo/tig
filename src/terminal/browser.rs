@@ -1114,7 +1114,7 @@ impl Browser {
                             || pane.paths.is_some())
                     {
                         pane.status = Some(output.to_string());
-                    } else if !output.status.success() {
+                    } else if !output.status.success() && !pane.external_pager {
                         if self.config.pick && pane.initial_history && pane.rows.is_empty() {
                             return Err(io::Error::other(
                                 "No revisions match the given arguments.",
