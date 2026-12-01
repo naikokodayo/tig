@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 const UPSTREAM: &str = "d0e095978f15f90f273cb3dc7c496d65d290afe6";
+const TEST_TREE: &str = "ad43550d792f22dc2ecd3d5725b01ebb2b024fae";
+const ARCHIVE_SHA: &str = "640a70234cfece7443e1d538c439fd3da544b9ea736c157867c8aef90c3e194f";
 const PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 fn command(program: impl AsRef<OsStr>) -> Command {
@@ -160,6 +162,86 @@ fn extract(archive: &Path, source: &Path) -> io::Result<()> {
     )
 }
 
+fn digest(path: &Path) -> io::Result<String> {
+    let hash = command("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()?;
+    require(hash.status, "hash archive or artifact")?;
+    let value = hash.stdout.split(|b| *b == b' ').next().unwrap_or_default();
+    if value.len() != 64 || !value.iter().all(u8::is_ascii_hexdigit) {
+        return Err(io::Error::other("invalid SHA-256 output"));
+    }
+    String::from_utf8(value.to_vec()).map_err(io::Error::other)
+}
+
+fn frozen_archive(archive: &Path) -> io::Result<()> {
+    let tree = command("/usr/bin/git")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .args(["rev-parse", "--verify", &format!("{UPSTREAM}:test")])
+        .output()?;
+    require(tree.status, "resolve frozen test tree")?;
+    if tree.stdout != format!("{TEST_TREE}\n").as_bytes() {
+        return Err(io::Error::other("frozen test tree mismatch"));
+    }
+    require(
+        command("/usr/bin/git")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args(["archive", "--format=tar", UPSTREAM])
+            .stdout(File::create(archive)?)
+            .status()?,
+        "git archive frozen upstream",
+    )?;
+    verify_frozen_archive(archive)
+}
+
+fn verify_frozen_archive(archive: &Path) -> io::Result<()> {
+    if digest(archive)? != ARCHIVE_SHA {
+        return Err(io::Error::other("frozen C archive checksum mismatch"));
+    }
+    Ok(())
+}
+
+fn verify_frozen_fixture(archive: &Path, source: &Path) -> io::Result<()> {
+    verify_frozen_archive(archive)?;
+    let reference = source.with_extension("frozen-reference");
+    fs::create_dir(&reference)?;
+    let comparison = (|| {
+        require(
+            command("/usr/bin/tar")
+                .args(["-xf"])
+                .arg(archive)
+                .arg("test")
+                .current_dir(&reference)
+                .status()?,
+            "extract frozen test reference",
+        )?;
+        require(
+            command("/usr/bin/git")
+                .args([
+                    "diff",
+                    "--no-index",
+                    "--quiet",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--",
+                ])
+                .arg(reference.join("test"))
+                .arg(source.join("test"))
+                .status()?,
+            "derived fixture test tree differs from frozen archive",
+        )
+    })();
+    fs::remove_dir_all(reference)?;
+    comparison
+}
+
+fn extract_frozen(archive: &Path, source: &Path) -> io::Result<()> {
+    verify_frozen_archive(archive)?;
+    extract(archive, source)?;
+    verify_frozen_fixture(archive, source)
+}
+
 fn run_suite(
     root: &Path,
     source: &Path,
@@ -259,14 +341,9 @@ fn run_with_input(args: &[OsString], keep_input_open: bool) -> io::Result<u8> {
     fs::create_dir(&root)?;
 
     let archive = root.join("upstream.tar");
-    require(
-        command("/usr/bin/git")
-            .args(["archive", "--format=tar", UPSTREAM])
-            .stdout(File::create(&archive)?)
-            .status()?,
-        "git archive frozen upstream",
-    )?;
+    frozen_archive(&archive)?;
     let inventory = command("/usr/bin/git")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .args(["ls-tree", "-r", "--name-only", UPSTREAM, "--", "test"])
         .output()?;
     require(inventory.status, "list frozen tests")?;
@@ -277,11 +354,11 @@ fn run_with_input(args: &[OsString], keep_input_open: bool) -> io::Result<u8> {
     fs::write(root.join("inventory.txt"), tests.join("\n") + "\n")?;
 
     let c = root.join("c");
-    extract(&archive, &c)?;
+    extract_frozen(&archive, &c)?;
     let baseline_status = run_suite(&root, &c, "c", None, None, keep_input_open)?;
     let rust = root.join("candidate");
     let candidate_status = if let Some(tig) = candidate.as_deref() {
-        extract(&archive, &rust)?;
+        extract_frozen(&archive, &rust)?;
         Some(run_suite(
             &root,
             &rust,

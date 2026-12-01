@@ -6,7 +6,10 @@ use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 use std::{
     ffi::OsStr,
     io::Write,
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -211,6 +214,79 @@ impl Browser {
         let key = match name {
             b"back" if self.help.is_some() => {
                 self.close_help();
+                return Ok(false);
+            }
+            b"goto" if self.panes[self.focus].as_ref().unwrap().label == "main" => {
+                if let Some(revision) = args.get(1) {
+                    self.goto_main(revision, area)?;
+                } else {
+                    self.report(Some("goto requires an argument".into()));
+                }
+                return Ok(false);
+            }
+            b"parent" | b"back"
+                if self.panes[self.focus].as_ref().unwrap().format == Format::History =>
+            {
+                let pane = self.panes[self.focus].as_mut().unwrap();
+                if name == b"back" {
+                    if let Some((position, top, oid)) = pane.main_back.pop() {
+                        let restored = match oid {
+                            Some(oid) => pane
+                                .rows
+                                .iter()
+                                .position(|row| row.oid.as_ref() == Some(&oid)),
+                            None => pane
+                                .local_changes
+                                .as_ref()
+                                .and_then(|local| local.selection(position))
+                                .map(|_| position),
+                        };
+                        if let Some(position) = restored {
+                            pane.top = top;
+                            self.select(position, area)?;
+                        }
+                    } else {
+                        self.report(Some("Already at start of history".into()));
+                    }
+                } else if let Some(row) = pane.rows.get(pane.position) {
+                    let oid = row.oid.clone();
+                    pane.main_back.push((pane.position, pane.top, oid.clone()));
+                    if let Some(oid) = oid {
+                        self.goto_main(format!("{oid}^").as_bytes(), area)?;
+                    } else if pane.position + 1 < pane.rows.len() {
+                        let next = pane.position + 1;
+                        self.select(next, area)?;
+                    }
+                }
+                return Ok(false);
+            }
+            b"move-next-merge" | b"move-prev-merge"
+                if self.panes[self.focus].as_ref().unwrap().format == Format::History =>
+            {
+                let pane = self.panes[self.focus].as_ref().unwrap();
+                let backwards = name == b"move-prev-merge";
+                let length = pane.rows.len();
+                let span = if self.config.enabled(b"wrap-search", true) {
+                    length.saturating_sub(1)
+                } else if backwards {
+                    pane.position
+                } else {
+                    length.saturating_sub(pane.position + 1)
+                };
+                let found = (1..=span)
+                    .map(|step| {
+                        (pane.position + if backwards { length - step } else { step }) % length
+                    })
+                    .find(|&index| {
+                        pane.history
+                            .as_ref()
+                            .is_some_and(|history| history.merge_at(index))
+                    });
+                if let Some(index) = found {
+                    self.select(index, area)?;
+                } else {
+                    self.report(Some("No merge commit found".into()));
+                }
                 return Ok(false);
             }
             b"view-tree" | b"view-blame" | b"view-grep" | b"parent" | b"back" => {
@@ -487,11 +563,30 @@ impl Browser {
                         self.refresh_for_setting(option)?;
                         return Ok(false);
                     }
-                    let (key, value) = if pane.label == "main"
+                    let (key, value) = if option == b"vertical-split" {
+                        let value: &[u8] = match self.config.value(option) {
+                            Some(b"horizontal" | b"no" | b"false" | b"0") => b"vertical",
+                            Some(b"vertical" | b"yes" | b"true" | b"1") => b"auto",
+                            _ => b"horizontal",
+                        };
+                        (option.clone(), value.to_vec())
+                    } else if matches!(
+                        option.as_slice(),
+                        b"split-view-width" | b"split-view-height"
+                    ) {
+                        let delta = args.get(2).map_or(Some(1.0), |arg| parse_split_step(arg));
+                        let Some(delta) = delta else { return Ok(false) };
+                        let step = self.split_step(option) + delta;
+                        if step.is_finite() {
+                            self.config.set_split_step(option, step);
+                        }
+                        return Ok(false);
+                    } else if pane.label == "main"
                         && matches!(
                             option.as_slice(),
                             b"date" | b"date-local" | b"commit-title-refs" | b"commit-title-graph"
-                        ) {
+                        )
+                    {
                         let (column, property, fallback) = match option.as_slice() {
                             b"date" => (
                                 b"date".as_slice(),
@@ -622,22 +717,26 @@ impl Browser {
             }
             _ => {
                 let pane = self.panes[self.focus].as_ref().unwrap();
-                if pane.label == "main"
+                if name.iter().all(u8::is_ascii_digit) && !name.is_empty() {
+                    if let Ok(line) = std::str::from_utf8(name).unwrap_or("").parse::<usize>()
+                        && line <= pane.rows.len()
+                        && !pane.rows.is_empty()
+                    {
+                        if pane.paths.is_some() {
+                            self.panes[self.focus].as_mut().unwrap().center_selection = true;
+                        }
+                        self.select(line.saturating_sub(1), area)?;
+                    } else {
+                        self.report(Some(format!(
+                            "Unable to parse '{}' as a line number",
+                            String::from_utf8_lossy(name)
+                        )));
+                    }
+                } else if pane.label == "main"
                     && (4..=64).contains(&name.len())
                     && name.iter().all(u8::is_ascii_hexdigit)
-                    && let Some(index) = pane.rows.iter().position(|row| {
-                        row.oid
-                            .as_deref()
-                            .is_some_and(|oid| oid.as_bytes().starts_with(name))
-                    })
                 {
-                    self.select(index, area)?;
-                    return Ok(false);
-                }
-                if let Ok(line) = std::str::from_utf8(name).unwrap_or("").parse::<usize>() {
-                    self.panes[self.focus].as_mut().unwrap().center_selection =
-                        self.panes[self.focus].as_ref().unwrap().paths.is_some();
-                    self.select(line.saturating_sub(1), area)?;
+                    self.goto_main(name, area)?;
                 }
                 return Ok(false);
             }
@@ -698,10 +797,45 @@ impl Browser {
         self.panes[self.focus].as_mut().unwrap().status = message;
     }
 
+    fn goto_main(&mut self, revision: &[u8], area: Rect) -> io::Result<()> {
+        let peeled = OsString::from_vec([revision, b"^{commit}"].concat());
+        let output = self
+            .context
+            .read_only_command([
+                OsStr::new("rev-parse"),
+                OsStr::new("--verify"),
+                OsStr::new("--end-of-options"),
+                &peeled,
+            ])
+            .traced_output()?;
+        let oid = output.stdout.trim_ascii_end();
+        let pane = self.panes[self.focus].as_ref().unwrap();
+        if output.status.success()
+            && let Some(index) = pane
+                .rows
+                .iter()
+                .position(|row| row.oid.as_ref().is_some_and(|id| id.as_bytes() == oid))
+        {
+            self.select(index, area)?;
+        } else {
+            self.report(Some(format!(
+                "Unable to find commit '{}'",
+                String::from_utf8_lossy(revision)
+            )));
+        }
+        Ok(())
+    }
+
     fn select(&mut self, next: usize, area: Rect) -> io::Result<()> {
         let height = usize::from(self.areas(area)[self.focus].height.saturating_sub(2));
         let pane = self.panes[self.focus].as_mut().unwrap();
         pane.position = next.min(pane.rows.len().saturating_sub(1));
+        pane.status = None;
+        if pane.label == "main" {
+            pane.pending_line = None;
+            pane.pending_oid = None;
+            pane.center_selection = true;
+        }
         if pane.stage.is_some() && next < pane.rows.len() {
             pane.pending_line = None;
         }
@@ -889,25 +1023,20 @@ impl Browser {
                 );
                 continue;
             }
-            match arg {
-                b"%(revargs)" => {
-                    if revs.is_empty() {
-                        expanded.push(OsString::new())
-                    } else {
-                        expanded.extend_from_slice(revs)
+            let list = match arg {
+                b"%(revargs)" => Some(revs),
+                b"%(fileargs)" => Some(files),
+                b"%(cmdlineargs)" => Some(self.launch_args.as_slice()),
+                _ => None,
+            };
+            if let Some(list) = list {
+                if list.is_empty() {
+                    if (pager && expanded.is_empty()) || (!pager && arg != b"%(cmdlineargs)") {
+                        expanded.push(OsString::new());
                     }
+                } else {
+                    expanded.extend_from_slice(list);
                 }
-                b"%(fileargs)" => {
-                    if files.is_empty() {
-                        expanded.push(OsString::new())
-                    } else {
-                        expanded.extend_from_slice(files)
-                    }
-                }
-                b"%(cmdlineargs)" => expanded.extend_from_slice(&self.launch_args),
-                _ => {}
-            }
-            if matches!(arg, b"%(revargs)" | b"%(fileargs)" | b"%(cmdlineargs)") {
                 continue;
             }
             let result = expand(arg, |name| {
@@ -922,6 +1051,7 @@ impl Browser {
                     return Some(value);
                 }
                 Some(match name {
+                    b"commit" if pane.local_selection().is_some() => "0".repeat(40).into(),
                     b"commit" | b"ref" => oid.into(),
                     b"revargs" => OsString::from_vec(
                         revs.iter()
@@ -937,6 +1067,12 @@ impl Browser {
                             .join(&b' '),
                     ),
                     b"head" => "HEAD".into(),
+                    b"branch" if pane.format == Format::History => pane
+                        .history
+                        .as_ref()
+                        .and_then(|history| history.selected_branches.get(oid))
+                        .cloned()
+                        .unwrap_or_default(),
                     b"branch" | b"refname" | b"repo:head" => branch.clone(),
                     b"repo:head-id" => git_value(&["rev-parse", "--verify", "HEAD"]),
                     b"repo:upstream" => upstream(),
@@ -1043,16 +1179,35 @@ impl Browser {
             }
             expanded.push("--".into());
         }
-        let Some(program) = expanded.first() else {
-            return Ok(());
-        };
-        let mut command = Command::new(program);
-        command.args(&expanded[1..]).current_dir(root);
+        let program = expanded.first().filter(|program| !program.is_empty());
         if pager {
-            command.stdin(Stdio::null());
             let mut pane = PaneState::new("pager", Format::Text, Source::Input);
             pane.external_pager = true;
-            pane.command = Some(self.start(command)?);
+            if let Some(program) = program {
+                let mut command = Command::new(program);
+                command
+                    .args(&expanded[1..])
+                    .current_dir(&self.context.cwd)
+                    .stdin(Stdio::null());
+                // SAFETY: the child pipe is installed before this async-signal-safe dup2.
+                unsafe {
+                    command.pre_exec(|| {
+                        if libc::dup2(libc::STDOUT_FILENO, libc::STDERR_FILENO) == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                match self.start(command) {
+                    Ok(child) => pane.command = Some(child),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                        ) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             self.command_title = Some(
                 expanded
                     .iter()
@@ -1065,6 +1220,11 @@ impl Browser {
             self.zoom = self.panes[0].is_some();
             return Ok(());
         }
+        let Some(program) = program else {
+            return Ok(());
+        };
+        let mut command = Command::new(program);
+        command.args(&expanded[1..]).current_dir(root);
         let external = External {
             command,
             silent: flags.contains(&b'@'),

@@ -21,6 +21,10 @@ impl LocalChanges {
         self.request.is_some()
     }
 
+    pub(super) fn projection_pending(&self) -> bool {
+        self.loading() || (!self.groups.is_empty() && self.shown.is_none())
+    }
+
     pub(super) fn cancel(&mut self) {
         self.request = None;
         self.bytes.clear();

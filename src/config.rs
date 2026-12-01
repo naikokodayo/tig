@@ -223,6 +223,12 @@ impl Config {
         self.set_checked(args).is_ok()
     }
 
+    pub(crate) fn set_split_step(&mut self, key: &[u8], step: f64) {
+        debug_assert!(matches!(key, b"split-view-width" | b"split-view-height"));
+        self.settings
+            .insert(key.to_vec(), vec![step.to_string().into_bytes()]);
+    }
+
     pub(crate) fn set_checked(&mut self, args: &mut [Vec<u8>]) -> Result<(), String> {
         if args.is_empty() {
             return Ok(());
@@ -439,7 +445,20 @@ impl Config {
             }
             for word in words {
                 write!(out, " ")?;
-                write_word(&mut out, word)?;
+                if command == "set"
+                    && matches!(name.as_slice(), b"split-view-width" | b"split-view-height")
+                    && let Some(step) = std::str::from_utf8(word)
+                        .ok()
+                        .and_then(|word| word.parse::<f64>().ok())
+                {
+                    if step >= 1.0 {
+                        write!(out, "{}", step as u64)?;
+                    } else {
+                        write!(out, "{:.0}%", step * 100.0)?;
+                    }
+                } else {
+                    write_word(&mut out, word)?;
+                }
             }
             writeln!(out)?;
         }

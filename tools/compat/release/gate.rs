@@ -2,7 +2,6 @@
 use std::os::unix::{ffi::OsStrExt, net::UnixDatagram, process::CommandExt};
 
 const PARENT: &str = "27c78f45d74a8dda5e4b3cdac03e02d06898fc5f";
-const ARCHIVE_SHA: &str = "640a70234cfece7443e1d538c439fd3da544b9ea736c157867c8aef90c3e194f";
 const SEARCH_PRELOAD: &str = "test/main/search-preload-test";
 const SEARCH_NORMAL: &str = "test/main/search-test";
 const HISTORY_FILTER: &str = "test/main/filter-args-test";
@@ -44,15 +43,6 @@ fn git() -> Command {
     command("/usr/bin/git")
 }
 
-fn digest(path: &Path) -> io::Result<String> {
-    let bytes = output(command("/usr/bin/shasum").args(["-a", "256"]).arg(path))?;
-    let line = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-    line.get(..64)
-        .filter(|sha| sha.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("invalid SHA-256 output"))
-}
-
 fn build(root: &Path, source: &str) -> io::Result<()> {
     let commit = output(git().args(["rev-parse", "--verify", &format!("{source}^{{commit}}")]))?;
     check(
@@ -61,18 +51,12 @@ fn build(root: &Path, source: &str) -> io::Result<()> {
     )?;
     require(
         git()
-            .args(["diff", "--quiet", UPSTREAM, "--", "test"])
-            .status()?,
-        "restore the exact upstream test tree",
-    )?;
-    require(
-        git()
             .args(["merge-base", "--is-ancestor", PARENT, source])
             .status()?,
         "production SHA must descend from the integrated K02 parent",
     )?;
     for (path, object) in [
-        ("tools/p01", "e89107d7f467e2e0f38d82819835b7772bc8ab7b"),
+        ("tools/p01", "599b35459a8c04c94c396ef1ca62972898cd43d8"),
         (
             "tools/p03/history.rs",
             "94787d7a2719009fd32f1f2f64d7c3bbbdf8e668",
@@ -561,7 +545,7 @@ fn trace_proof(root: &Path, pair: &Path, script: &str) -> io::Result<()> {
     trace_assertions(&c, &rust, &result, script)?;
 
     let source = proof.join("source");
-    extract(&pair.join("upstream.tar"), &source)?;
+    extract_frozen(&pair.join("upstream.tar"), &source)?;
     let bin = proof.join("bin");
     fs::create_dir(&bin)?;
     symlink(root.join("product/release/tig"), bin.join("tig"))?;
@@ -834,21 +818,15 @@ fn replay(root: &Path, source: &str, smoke: bool) -> io::Result<u8> {
     if smoke {
         fs::create_dir(&pair)?;
         let archive = pair.join("upstream.tar");
-        require(
-            git()
-                .args(["archive", UPSTREAM])
-                .stdout(File::create(&archive)?)
-                .status()?,
-            "archive frozen C",
-        )?;
+        frozen_archive(&archive)?;
         let c = pair.join("c");
-        extract(&archive, &c)?;
+        extract_frozen(&archive, &c)?;
         require(
             targeted(root, &c, "smoke-c", None, TARGETS, None)?,
             "targeted original C",
         )?;
         let rust = pair.join("candidate");
-        extract(&archive, &rust)?;
+        extract_frozen(&archive, &rust)?;
         let bin = root.join("smoke-bin");
         fs::create_dir(&bin)?;
         symlink(&tig, bin.join("tig"))?;
@@ -910,10 +888,7 @@ fn replay(root: &Path, source: &str, smoke: bool) -> io::Result<u8> {
             "strict runner did not use the bound production binaries",
         )?;
     }
-    check(
-        digest(&paths[0])? == ARCHIVE_SHA,
-        "frozen C archive checksum mismatch",
-    )?;
+    verify_frozen_archive(&paths[0])?;
     check(
         before == manifest(&binaries)?,
         "build products changed during strict replay",
@@ -986,6 +961,29 @@ mod release_tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn rejects_changed_frozen_fixture_before_execution() -> io::Result<()> {
+        let root = Scratch::new("frozen");
+        let archive = root.0.join("upstream.tar");
+        frozen_archive(&archive)?;
+        let derived = root.0.join("derived");
+        extract_frozen(&archive, &derived)?;
+        let script = derived.join(HISTORY_FILTER);
+        let mut bytes = fs::read(&script)?;
+        bytes.extend_from_slice(b"\n# changed frozen assertion input\n");
+        fs::write(&script, bytes)?;
+        let err = verify_frozen_fixture(&archive, &derived).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("derived fixture test tree differs"));
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&archive)?
+            .write_all(b"changed")?;
+        assert!(verify_frozen_archive(&archive).is_err());
+        Ok(())
     }
 
     #[test]
