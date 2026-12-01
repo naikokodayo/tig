@@ -68,6 +68,11 @@ enum Source {
     Status,
 }
 
+enum DiffRefRead {
+    Refs(Vec<u8>),
+    Symbols(Vec<crate::git::Reference>, Vec<u8>),
+}
+
 struct PaneState {
     paths: Option<paths::View>,
     center_selection: bool,
@@ -115,6 +120,7 @@ struct PaneState {
     diff_exact_tag: bool,
     diff_raw_refs: bool,
     diff_describe: Option<Vec<u8>>,
+    diff_ref_read: Option<DiffRefRead>,
     main_back: Vec<(usize, usize, Option<Arc<str>>)>,
     references: Option<references::References>,
     reference_history_revision: Option<OsString>,
@@ -177,6 +183,7 @@ impl PaneState {
             diff_exact_tag: false,
             diff_raw_refs: false,
             diff_describe: None,
+            diff_ref_read: None,
             main_back: Vec::new(),
             references: None,
             reference_history_revision: None,
@@ -511,8 +518,25 @@ impl PaneState {
             local.cancel();
         }
         self.initial_history = false;
+        self.diff_ref_read = None;
         self.partial.clear();
         self.finish();
+    }
+
+    fn needs_diff_refs(&self) -> bool {
+        self.label == "diff"
+            && self.diff_revision.is_none()
+            && self.stage.is_none()
+            && self
+                .rows
+                .first()
+                .is_some_and(|row| diff::commit(row.text.as_bytes()).is_some())
+            && matches!(&self.source, Source::Git { args, .. } if args.iter()
+                .take_while(|arg| *arg != "--" && *arg != "--end-of-options")
+                .filter(|arg| arg.as_encoded_bytes().starts_with(b"--decorate=")
+                    || *arg == "--decorate" || *arg == "--no-decorate")
+                .last()
+                .is_some_and(|arg| arg == "--no-decorate" || arg == "--decorate=no"))
     }
 
     fn describe_command(&self, context: &Context) -> Option<Command> {
@@ -531,7 +555,12 @@ impl PaneState {
             return None;
         }
         let target = self.diff_revision.as_deref().unwrap_or("HEAD");
-        let mut command = context.read_only_command(["describe", "--tags", "--long", target]);
+        let mut args = vec!["describe", "--tags"];
+        if !self.needs_diff_refs() {
+            args.push("--long");
+        }
+        args.push(target);
+        let mut command = context.read_only_command(args);
         command.env("LC_ALL", "C");
         if let Some((root, _)) = &self.blame_diff_path {
             command.current_dir(root);
@@ -540,11 +569,15 @@ impl PaneState {
     }
 
     fn finish_describe(&mut self, data: &[u8], output: &crate::git::OutputStatus) {
-        let text = output
-            .status
-            .success()
-            .then(|| diff::describe(data))
-            .flatten();
+        let text = if !output.status.success() {
+            None
+        } else if self.needs_diff_refs() {
+            std::str::from_utf8(data.trim_ascii_end())
+                .ok()
+                .filter(|text| !text.is_empty())
+        } else {
+            diff::describe(data)
+        };
         if let Some(row) = self
             .rows
             .get_mut(1)
@@ -574,20 +607,24 @@ impl PaneState {
         if !has_tags {
             return;
         }
+        self.insert_refs_row(1, text.unwrap_or_default());
+    }
+
+    fn insert_refs_row(&mut self, row: usize, refs: &str) {
         self.rows.insert(
-            1,
+            row,
             Row {
                 oid: None,
-                text: format!("Refs: {}", text.unwrap_or_default()),
+                text: format!("Refs: {refs}"),
             },
         );
-        self.patch.insert_row(1);
+        self.patch.insert_row(row);
         self.highlight_colors = std::mem::take(&mut self.highlight_colors)
             .into_iter()
-            .map(|(index, colors)| (index + usize::from(index >= 1), colors))
+            .map(|(index, colors)| (index + usize::from(index >= row), colors))
             .collect();
-        self.position += usize::from(self.position >= 1);
-        self.top += usize::from(self.top >= 1);
+        self.position += usize::from(self.position >= row);
+        self.top += usize::from(self.top >= row);
     }
 
     fn reference(&self) -> Option<std::borrow::Cow<'_, str>> {
@@ -1143,6 +1180,7 @@ impl Browser {
             pane.diff_formats = self.config.values(b"reference-format").to_vec();
             pane.diff_raw_refs = false;
             pane.diff_describe = None;
+            pane.diff_ref_read = None;
         }
         if let Some(filter) = self.diff_filter(pane) {
             self.start_highlight(pane, Some(command), filter)
@@ -1237,6 +1275,58 @@ impl Browser {
                 .chain(self.help.iter_mut().filter_map(|help| help.saved.as_mut()))
                 .nth(index)
                 .unwrap();
+            if let Some(mut read) = pane.diff_ref_read.take() {
+                if let ReadEventKind::Batch(bytes) = event.kind {
+                    match &mut read {
+                        DiffRefRead::Refs(data) | DiffRefRead::Symbols(_, data) => {
+                            data.extend_from_slice(&bytes)
+                        }
+                    }
+                    pane.diff_ref_read = Some(read);
+                    continue;
+                }
+                pane.command = None;
+                let mut next_read = None;
+                let command = match (read, event.kind) {
+                    (DiffRefRead::Refs(data), ReadEventKind::Finished(output))
+                        if output.status.success() =>
+                    {
+                        if let Ok(refs) = Context::parse_refs(&data) {
+                            next_read = Some(DiffRefRead::Symbols(refs, Vec::new()));
+                            Some(self.context.read_only_command([
+                                "rev-parse",
+                                "--symbolic-full-name",
+                                "HEAD",
+                                "@{upstream}",
+                            ]))
+                        } else {
+                            pane.describe_command(&self.context)
+                        }
+                    }
+                    (DiffRefRead::Symbols(refs, data), ReadEventKind::Finished(_)) => {
+                        references::apply_diff_refs(pane, &refs, &data, &self.config);
+                        pane.describe_command(&self.context)
+                    }
+                    _ => pane.describe_command(&self.context),
+                };
+                if let Some(command) = command
+                    && let Ok(process) = ReadProcess::spawn(
+                        self.next_id + 1,
+                        command,
+                        self.sender.clone(),
+                        Arc::clone(&self.wake),
+                    )
+                {
+                    self.next_id += 1;
+                    pane.command = Some((self.next_id, process));
+                    if next_read.is_none() {
+                        pane.diff_describe = Some(Vec::new());
+                    }
+                    pane.diff_ref_read = next_read;
+                }
+                changed = true;
+                continue;
+            }
             if let Some(data) = pane.diff_describe.as_mut() {
                 match event.kind {
                     ReadEventKind::Batch(bytes) => data.extend_from_slice(&bytes),
@@ -1291,6 +1381,22 @@ impl Browser {
                             ));
                         }
                         return Err(io::Error::other(output));
+                    }
+                    if output.status.success()
+                        && pane.needs_diff_refs()
+                        && let Ok(command) = self.context.refs_command()
+                        && let Ok(process) = ReadProcess::spawn(
+                            self.next_id + 1,
+                            command,
+                            self.sender.clone(),
+                            Arc::clone(&self.wake),
+                        )
+                    {
+                        self.next_id += 1;
+                        pane.command = Some((self.next_id, process));
+                        pane.diff_ref_read = Some(DiffRefRead::Refs(Vec::new()));
+                        changed = true;
+                        continue;
                     }
                     let extra = output
                         .status

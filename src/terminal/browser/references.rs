@@ -141,6 +141,15 @@ fn named_refs(context: &Context, config: &Config) -> io::Result<Vec<NamedRef>> {
     let head = head.strip_suffix(b"\n").unwrap_or(&head);
     let upstream = symbolic(&["rev-parse", "--symbolic-full-name", "@{upstream}"])?;
     let upstream = upstream.strip_suffix(b"\n").unwrap_or(&upstream);
+    Ok(classify_refs(&refs, head, upstream, config))
+}
+
+fn classify_refs(
+    refs: &[crate::git::Reference],
+    head: &[u8],
+    upstream: &[u8],
+    config: &Config,
+) -> Vec<NamedRef> {
     let by_name: HashMap<_, _> = refs
         .iter()
         .map(|r| (r.name.as_bytes(), r.oid.as_slice()))
@@ -150,7 +159,7 @@ fn named_refs(context: &Context, config: &Config) -> io::Result<Vec<NamedRef>> {
         .filter_map(|reference| reference.name.as_bytes().strip_prefix(b"refs/replace/"))
         .collect();
     let mut names = Vec::new();
-    for reference in &refs {
+    for reference in refs {
         let name = reference.name.as_bytes();
         if name.ends_with(b"^{}")
             || (name == b"HEAD" && !head.is_empty())
@@ -250,7 +259,7 @@ fn named_refs(context: &Context, config: &Config) -> io::Result<Vec<NamedRef>> {
             .cmp(&b.rank)
             .then_with(|| ref_order(a.name.as_bytes(), b.name.as_bytes()))
     });
-    Ok(names)
+    names
 }
 
 pub(in crate::terminal) fn history_decorations(
@@ -263,11 +272,25 @@ pub(in crate::terminal) fn history_decorations(
 pub(super) fn history_refs(
     context: &Context,
     config: &Config,
-    mut history: Option<&mut History>,
+    history: Option<&mut History>,
 ) -> io::Result<HashMap<Arc<str>, String>> {
+    Ok(format_refs(
+        named_refs(context, config)?,
+        config,
+        history,
+        " ",
+    ))
+}
+
+fn format_refs(
+    names: Vec<NamedRef>,
+    config: &Config,
+    mut history: Option<&mut History>,
+    separator: &str,
+) -> HashMap<Arc<str>, String> {
     let mut decorations = HashMap::<_, String>::new();
     let mut replaced = std::collections::HashSet::new();
-    for item in named_refs(context, config)? {
+    for item in names {
         let branch = match item.rank {
             0 | 1 if item.key.as_bytes().starts_with(b"refs/heads/") => Some(item.name.as_os_str()),
             2 | 3 => item
@@ -315,15 +338,49 @@ pub(super) fn history_refs(
             continue;
         }
         let text = decorations.entry(item.oid).or_default();
+        if separator != " " && !text.is_empty() {
+            text.push_str(separator);
+        }
         text.push_str(left);
         text.push_str(&item.name.to_string_lossy());
         text.push_str(right);
-        text.push(' ');
+        if separator == " " {
+            text.push(' ');
+        }
     }
     if let Some(history) = history {
         history.tags_loaded = true;
     }
-    Ok(decorations)
+    decorations
+}
+
+pub(super) fn apply_diff_refs(
+    pane: &mut PaneState,
+    refs: &[crate::git::Reference],
+    symbols: &[u8],
+    config: &Config,
+) {
+    let mut symbols = symbols.split(|&byte| byte == b'\n');
+    let head = symbols
+        .next()
+        .filter(|name| name.starts_with(b"refs/"))
+        .unwrap_or_default();
+    let upstream = symbols.next().unwrap_or_default();
+    let names = classify_refs(refs, head, upstream, config);
+    pane.diff_has_tags = Some(names.iter().any(|item| matches!(item.rank, 5 | 6)));
+    pane.diff_raw_refs = pane
+        .rows
+        .first()
+        .and_then(|row| diff::commit(row.text.as_bytes()))
+        .is_some_and(|oid| names.iter().any(|item| item.oid.as_ref() == oid));
+    let decorations = format_refs(names, config, None, ", ");
+    for index in (0..pane.rows.len()).rev() {
+        if let Some(oid) = diff::commit(pane.rows[index].text.as_bytes())
+            && let Some(refs) = decorations.get(oid)
+        {
+            pane.insert_refs_row(index + 1, refs);
+        }
+    }
 }
 
 fn list(
@@ -893,6 +950,18 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_diff_inserts_snapshot_refs_for_each_commit() {
+        let data = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HEAD\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/zzz\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb refs/tags/v1\n";
+        let refs = Context::parse_refs(data).unwrap();
+        let mut pane = PaneState::new("diff", Format::Diff, Source::Input);
+        pane.batch(b"commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ncommit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n");
+        apply_diff_refs(&mut pane, &refs, b"refs/heads/main\n", &Config::default());
+        assert_eq!(pane.rows[1].text, "Refs: [main], [zzz]");
+        assert_eq!(pane.rows[3].text, "Refs: <v1>");
+        assert_eq!(pane.diff_has_tags, Some(true));
+    }
 
     #[test]
     fn descending_numeric_ref_suffixes_follow_tig_order() {

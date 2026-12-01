@@ -107,3 +107,13 @@ Apple Silicon 锁定构建和 25 条 Rust 单测通过。冻结 C 与 Rust 均�
 Rust 1.97.0 arm64 离线锁定测试通过，两个二进制测试目标各 36 条。离线锁定 release 产物 SHA-256 为 `0544b44a15b7049568bef6559bbefb1894ac1228684b0023564103f6a58ba525`。冻结 C 与 Rust 的 28 个脚本各通过 133 条原断言，包含 mailmap 2/2、近期导航 31/31 和 W02 六脚本 58/58。两侧保留缺少 Git contrib 插件的高亮颜色跳过。真实原 PTY 两侧各 12/12。最新版默认 shim 的 C02 取消测试通过，回收一个 log、两个 show 和两个后代。双方 100k 仓库打开分栏详情的动作 smoke 通过，仅验证动作。实测记录位于 `/tmp/tig-r02-merge-raw.RaBGFO`。
 
 独立 `show --no-decorate main` 临时仓库真配对中，C 显示 `Refs: [main], [aaa], [zzz], v1-1-g88860fb`，Rust 显示 `Refs: v1-1-g88860fb`。独立视图仍按原样传递 Git 参数，补齐直接引用需要独立引用快照。
+
+### 独立 show 的直接引用快照
+
+在生产基线 `8545e5dedb88060d819dc8666904d02ea4e6378a` 上闭合上述差异。传给 Git 的 show argv 保持原样。有效的 `--no-decorate` 和 `--decorate=no` 仍由 Git 处理。补丁输出结束后，独立 diff 用窗格已有的可取消读取任务获取沙箱内的引用快照，复用 refs 和历史视图的分类、顺序及可见性，再按实际输出的提交插入引用行。该附加查询与主视图首屏无关。
+
+同源新夹具的八次真实 C/Rust PTY 导出逐字节一致，覆盖原例、选项别名、两个提交的两种顺序、显式 tag、HEAD 自身的 exact tag、`show-id=no` 和 `reference-format=hide:branch`。C 为每个提交显示直接引用，并将基于 HEAD 的 describe 追加到首个提交的引用行。HEAD 正好被标记时，C 仍追加裸标签名，首行可同时出现 `<v2>, v2`。隐藏分支后，若首提交的直接引用全部隐藏，C 和 Rust 都省略该行。`show-id=no` 不改变独立补丁的 commit 标题或引用行。
+
+补齐范围是显式禁用 Git 装饰、且 Git 输出可识别 commit 标题的独立 show。任意自定义 Git pretty 格式、其他 Git 装饰选项和 stdin 补丁不在此修复范围。
+
+Rust 1.97.0 arm64 离线锁定构建通过，`tig` 与 `tig-pick` 各通过 37 条单测。冻结 refs、reflog、stash、mailmap 和 W02 重点用例共 18 个脚本、84 条原断言通过。R04 九个真实 PTY 场景和仓库写入快照均通过，C02 取消及 C/Rust 的 P03 十万提交分栏详情 smoke 通过。后者按详情动作验收。原始日志与屏幕在 `/tmp/tig-diff-refs.j4Oo6j`，候选二进制 SHA-256 为 `4cd3e31d77df806253efaa0492f11841062cd65ad1d3a5577c007f252c40b1d9`。

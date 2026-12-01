@@ -191,29 +191,36 @@ impl Context {
 
     /// Fresh reference snapshot. Git prohibits spaces and newlines in ref names.
     pub fn refs(&self) -> io::Result<Vec<Reference>> {
-        let configured = std::env::var_os("TIG_LS_REMOTE").filter(|value| !value.is_empty());
-        let output = if let Some(value) = &configured {
-            let args = crate::config::words(value.as_bytes(), false)?;
-            let (program, args) = args
-                .split_first()
-                .ok_or_else(|| io::Error::other("Empty TIG_LS_REMOTE command"))?;
-            self.sandboxed_command(OsStr::from_bytes(program))
-                .args(args.iter().map(|arg| OsStr::from_bytes(arg)))
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .env("GIT_NO_LAZY_FETCH", "1")
-                .traced_output()?
-        } else {
-            self.read_only_command(["show-ref", "--head", "--dereference"])
-                .traced_output()?
-        };
-        if configured.is_none()
+        let output = self.refs_command()?.traced_output()?;
+        if std::env::var_os("TIG_LS_REMOTE").is_none_or(|value| value.is_empty())
             && output.status.code() == Some(1)
             && output.stdout.is_empty()
             && output.stderr.is_empty()
         {
             return Ok(Vec::new());
         }
-        checked(output)?
+        Self::parse_refs(&checked(output)?)
+    }
+
+    pub(crate) fn refs_command(&self) -> io::Result<Command> {
+        if let Some(value) = std::env::var_os("TIG_LS_REMOTE").filter(|value| !value.is_empty()) {
+            let args = crate::config::words(value.as_bytes(), false)?;
+            let (program, args) = args
+                .split_first()
+                .ok_or_else(|| io::Error::other("Empty TIG_LS_REMOTE command"))?;
+            let mut command = self.sandboxed_command(OsStr::from_bytes(program));
+            command
+                .args(args.iter().map(|arg| OsStr::from_bytes(arg)))
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .env("GIT_NO_LAZY_FETCH", "1");
+            Ok(command)
+        } else {
+            Ok(self.read_only_command(["show-ref", "--head", "--dereference"]))
+        }
+    }
+
+    pub(crate) fn parse_refs(bytes: &[u8]) -> io::Result<Vec<Reference>> {
+        bytes
             .split_inclusive(|&byte| byte == b'\n')
             .map(|line| {
                 let line = line.strip_suffix(b"\n").unwrap_or(line);
