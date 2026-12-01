@@ -6,7 +6,7 @@ use std::{
     ffi::OsStr,
     io::Write,
     os::unix::ffi::{OsStrExt, OsStringExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
 };
 
@@ -16,6 +16,8 @@ pub(in crate::terminal) struct External {
     pub echo: bool,
     pub quick: bool,
     pub exit: bool,
+    pub editor: bool,
+    pub(super) temp_file: Option<PathBuf>,
 }
 
 pub(super) enum Prompt {
@@ -41,6 +43,14 @@ impl Browser {
                 Prompt::Confirm(command) => {
                     if key.code == KeyCode::Char('y') || key.code == KeyCode::Char('Y') {
                         self.external = Some(command);
+                    } else if !matches!(
+                        key.code,
+                        KeyCode::Char('n' | 'N') | KeyCode::Esc | KeyCode::Enter
+                    ) && !(key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL))
+                    {
+                        self.prompt = Some(Prompt::Confirm(command));
+                        return Ok(false);
                     }
                     self.report(None);
                     Ok(false)
@@ -268,6 +278,12 @@ impl Browser {
                     if !self.selected_path_blob()? {
                         self.selected_blob()?;
                     }
+                }
+                return Ok(false);
+            }
+            b"edit" => {
+                if let Err(error) = self.prepare_editor() {
+                    self.report(Some(error.to_string()));
                 }
                 return Ok(false);
             }
@@ -629,7 +645,7 @@ impl Browser {
             )
         };
         let pane = self.panes[self.focus].as_ref().unwrap();
-        let origin = pane.patch.origin(pane.position);
+        let diff_file = pane.patch.editor_location(pane.position);
         let selected_file = self.file_selection();
         let oid = pane
             .selected_oid()
@@ -738,9 +754,8 @@ impl Browser {
                     b"repo:is-inside-work-tree" => {
                         git_value(&["rev-parse", "--is-inside-work-tree"])
                     }
-                    b"lineno" => origin
-                        .as_ref()
-                        .map(|(_, _, line)| line + 1)
+                    b"lineno" => diff_file
+                        .and_then(|(_, line)| line)
                         .or_else(|| {
                             selected_file
                                 .as_ref()
@@ -750,9 +765,9 @@ impl Browser {
                         .unwrap_or(pane.position + 1)
                         .to_string()
                         .into(),
-                    b"file" => selected_file
-                        .as_ref()
-                        .map(|file| file.path.to_owned())
+                    b"file" => diff_file
+                        .map(|(path, _)| path.clone())
+                        .or_else(|| selected_file.as_ref().map(|file| file.path.to_owned()))
                         .or_else(|| pane.blob_path.clone())
                         .unwrap_or_default(),
                     b"text" => pane
@@ -813,6 +828,21 @@ impl Browser {
                 }
             }
         }
+        // The built-in branch action must never fall back to Git's checkout-path mode.
+        if matches!(pane.label, "refs" | "reflog")
+            && matches!(args, [git, checkout, branch]
+                if git == b"?git" && checkout == b"checkout" && branch == b"%(branch)")
+        {
+            let branch = expanded[2].as_bytes();
+            if repo.as_ref().is_none_or(|repo| repo.work_tree.is_none())
+                || branch.is_empty()
+                || branch.starts_with(b"-")
+            {
+                self.report(Some("No branch to check out in this working tree".into()));
+                return Ok(());
+            }
+            expanded.push("--".into());
+        }
         let Some(program) = expanded.first() else {
             return Ok(());
         };
@@ -840,9 +870,12 @@ impl Browser {
             echo: flags.contains(&b'+'),
             quick: flags.contains(&b'>'),
             exit: flags.contains(&b'<'),
+            editor: false,
+            temp_file: None,
         };
         if flags.contains(&b'?') {
-            self.report(Some(format!("Run {:?}? [y/N]", expanded)));
+            let suffix = if external.exit { " and exit" } else { "" };
+            self.report(Some(format!("Run {expanded:?}{suffix}? [y/N]")));
             self.prompt = Some(Prompt::Confirm(external));
         } else {
             self.external = Some(external);
@@ -1047,7 +1080,13 @@ impl External {
             } else {
                 &output.stdout
             };
-            return Ok(Some(String::from_utf8_lossy(text).trim_end().into()));
+            let text = String::from_utf8_lossy(text);
+            let text = text.trim_end();
+            return Ok(Some(if output.status.success() {
+                text.into()
+            } else {
+                format!("Command failed ({}): {text}", output.status)
+            }));
         }
         if script || self.silent {
             self.command
@@ -1057,5 +1096,13 @@ impl External {
         }
         let status = self.command.status()?;
         Ok((!status.success()).then(|| format!("Command failed ({status})")))
+    }
+}
+
+impl Drop for External {
+    fn drop(&mut self) {
+        if let Some(path) = &self.temp_file {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }

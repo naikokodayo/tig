@@ -98,6 +98,36 @@ fn decorations(raw: &[u8]) -> String {
         .collect()
 }
 
+fn reflog_branch(mut refs: &[u8]) -> OsString {
+    let mut branch: Option<&[u8]> = None;
+    let mut remote: Option<&[u8]> = None;
+    loop {
+        let end = refs.windows(2).position(|pair| pair == b", ");
+        let name = end.map_or(refs, |end| &refs[..end]);
+        if let Some(head) = name.strip_prefix(b"HEAD -> refs/heads/") {
+            return OsStr::from_bytes(head).to_owned();
+        }
+        if let Some(local) = name.strip_prefix(b"refs/heads/")
+            && branch.is_none_or(|other| ref_order(local, other).is_lt())
+        {
+            branch = Some(local);
+        }
+        if let Some(name) = name.strip_prefix(b"refs/remotes/")
+            && remote.is_none_or(|other| ref_order(name, other).is_lt())
+        {
+            remote = Some(name);
+        }
+        let Some(end) = end else { break };
+        refs = &refs[end + 2..];
+    }
+    OsStr::from_bytes(
+        branch
+            .or_else(|| remote?.splitn(2, |&byte| byte == b'/').nth(1))
+            .unwrap_or_default(),
+    )
+    .to_owned()
+}
+
 fn ref_order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
     let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let (a, b) = (&a[same..], &b[same..]);
@@ -372,6 +402,7 @@ impl References {
                             let subject = parts.next()?;
                             let refs = parts.next()?;
                             let mut item = entry(parts.next()?)?;
+                            item.short = reflog_branch(refs);
                             item.subject = if decorated {
                                 decorations(refs)
                             } else {
@@ -506,6 +537,9 @@ impl PaneState {
         let entry = view.selected(self.position);
         if view.kind == Kind::Stash && variable == b"stash" {
             return Some(entry.map_or_else(OsString::new, |entry| entry.key.clone()));
+        }
+        if view.kind == Kind::Reflog && variable == b"branch" {
+            return Some(entry.map_or_else(OsString::new, |entry| entry.short.clone()));
         }
         if view.kind != Kind::Refs {
             return None;

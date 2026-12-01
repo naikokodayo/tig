@@ -38,7 +38,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -85,15 +85,18 @@ impl Screen {
         } else {
             Ok(())
         };
-        // Match C's done_display: discard pending Tig input when returning the tty.
-        // SAFETY: the backend still owns fd, and saved came from tcgetattr on it.
-        if unsafe { libc::tcsetattr(self.fd, libc::TCSAFLUSH, &saved) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
+        self.restore_modes(&saved)?;
         if screen.is_ok() {
             self.saved = None;
         }
         screen
+    }
+    fn restore_modes(&self, saved: &libc::termios) -> io::Result<()> {
+        // SAFETY: the backend still owns fd, and saved came from tcgetattr on it.
+        if unsafe { libc::tcsetattr(self.fd, libc::TCSAFLUSH, saved) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 }
 
@@ -151,11 +154,34 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
     writer.set_nonblocking(true)?;
     let interrupted = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicUsize::new(0));
-    for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
+    for signal in [SIGHUP, SIGQUIT, SIGTERM] {
         flag::register_usize(signal, Arc::clone(&interrupted), signal as usize)?;
         low_level::pipe::register(signal, writer.try_clone()?)?;
     }
-    flag::register_usize(SIGTSTP, Arc::clone(&stop), 1)?;
+    let handed_off = Arc::new(AtomicBool::new(false));
+    // The child shares Tig's foreground group. A terminal interrupt belongs to it while handed off.
+    unsafe {
+        let handed_off = Arc::clone(&handed_off);
+        let interrupted = Arc::clone(&interrupted);
+        low_level::register(SIGINT, move || {
+            if !handed_off.load(Ordering::Relaxed) {
+                interrupted.store(SIGINT as usize, Ordering::Relaxed);
+            }
+        })?;
+    }
+    low_level::pipe::register(SIGINT, writer.try_clone()?)?;
+    // During foreground execution the terminal is cooked, so normal shell job control applies.
+    unsafe {
+        let handed_off = Arc::clone(&handed_off);
+        let stop = Arc::clone(&stop);
+        low_level::register(SIGTSTP, move || {
+            if handed_off.load(Ordering::Relaxed) {
+                libc::kill(libc::getpid(), libc::SIGSTOP);
+            } else {
+                stop.store(1, Ordering::Relaxed);
+            }
+        })?;
+    }
     for signal in [SIGTSTP, SIGWINCH] {
         low_level::pipe::register(signal, writer.try_clone()?)?;
     }
@@ -268,6 +294,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
 
         if let Some(mut external) = app.external.take() {
             let foreground = script.is_none() && !external.silent && !external.echo;
+            let saved = screen.saved;
             if foreground {
                 screen.leave()?;
                 let tty = || {
@@ -277,16 +304,27 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
                         .open(controlling_tty()?)
                 };
                 external.command.stdin(tty()?).stdout(tty()?).stderr(tty()?);
+                handed_off.store(true, Ordering::Relaxed);
             }
-            let result = external.run(script.is_some());
+            let mut result = external.run(script.is_some());
             if foreground {
-                if !external.exit && (!external.quick || !matches!(&result, Ok(None))) {
+                require_foreground(fd)?;
+                // Reset the tty before prompting, even if the child left raw mode enabled.
+                if let Some(saved) = &saved {
+                    screen.restore_modes(saved)?;
+                }
+                let failed = !matches!(&result, Ok(None));
+                if interrupted.load(Ordering::Relaxed) == 0
+                    && (failed || (!external.exit && !external.quick))
+                {
                     let mut tty = OpenOptions::new()
                         .read(true)
                         .write(true)
                         .open(controlling_tty()?)?;
-                    if let Ok(Some(message)) = &result {
-                        writeln!(tty, "{message}")?;
+                    match &result {
+                        Ok(Some(message)) => writeln!(tty, "{message}")?,
+                        Err(error) => writeln!(tty, "{error}")?,
+                        _ => {}
                     }
                     write!(tty, "Press Enter to continue")?;
                     for byte in (&mut tty).bytes() {
@@ -294,19 +332,31 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
                             break;
                         }
                     }
+                    if let Some(saved) = &saved {
+                        screen.restore_modes(saved)?;
+                    }
                 }
-                screen.enter()?;
+                handed_off.store(false, Ordering::Relaxed);
+                if interrupted.load(Ordering::Relaxed) != 0 {
+                    continue;
+                }
+                if !external.exit {
+                    screen.enter()?;
+                }
             }
             if external.exit {
                 return screen.leave();
             }
+            if external.editor && !matches!(&result, Ok(None)) {
+                app.disable_editor_line_number();
+            }
             app.refresh_status_after_command()?;
-            let result = result.and_then(|message| {
-                if message.is_none() && !external.echo {
-                    app.refresh_references_after_command()?;
-                }
-                Ok(message)
-            });
+            if !external.echo
+                && let Err(error) = app.refresh_references_after_command()
+                && matches!(&result, Ok(None))
+            {
+                result = Err(error);
+            }
             app.report(result.unwrap_or_else(|error| Some(error.to_string())));
             app.update(&mut views, viewport(size))?;
             dirty = true;

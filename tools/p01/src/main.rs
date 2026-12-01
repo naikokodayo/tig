@@ -20,6 +20,7 @@ mod k01;
 mod r04;
 mod resources;
 mod status;
+mod w02;
 
 const ROWS: u16 = 24;
 const COLS: u16 = 100;
@@ -245,6 +246,10 @@ fn supervise(args: &[std::ffi::OsString]) -> io::Result<()> {
         command.env("GIT_TRACE2_EVENT", dir.join("git.jsonl"));
     }
     let mut child = command.spawn()?;
+    if std::env::var_os("W02_RECORD").is_some() {
+        // Keep the PTY session alive while the foreground client receives its terminal interrupt.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    }
     if notify {
         control.write_all(&child.id().to_ne_bytes())?;
     }
@@ -1107,6 +1112,9 @@ fn main() -> io::Result<()> {
     if Path::new(&argv0).file_name() == Some(OsStr::new("git")) {
         return c02_git_shim(&argv0, &args);
     }
+    if args.first().is_some_and(|arg| arg == "--w02-helper") {
+        return w02::helper(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "--supervise") {
         return supervise(&args[1..]);
     }
@@ -1119,6 +1127,9 @@ fn main() -> io::Result<()> {
         }
     }
     if let [option, binary, evidence] = args.as_slice() {
+        if option == "--w02" {
+            return w02::run(Path::new(binary), Path::new(evidence));
+        }
         if option == "--r04" {
             return r04::run(Path::new(binary), Path::new(evidence));
         }
@@ -1140,7 +1151,7 @@ fn main() -> io::Result<()> {
     }
     let [binary, repo, evidence, scenario] = args.as_slice() else {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
-        eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot|--w02 BIN NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --k01 C_BIN RUST_BIN NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
