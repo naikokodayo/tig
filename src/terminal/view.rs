@@ -65,6 +65,7 @@ pub(super) fn clean(line: &str, tab_size: usize) -> String {
 pub(super) fn send_lines(
     view: &mut AppView,
     label: &str,
+    reference: Option<&str>,
     focused: bool,
     pos: usize,
     len: usize,
@@ -73,7 +74,8 @@ pub(super) fn send_lines(
     view.set_focused(focused);
     let focus = if focused { '*' } else { ' ' };
     let line = if len == 0 { 0 } else { pos + 1 };
-    let title = format!("[{label}{focus}] line {line} of {len}");
+    let reference = reference.map_or(String::new(), |text| format!(" {text}"));
+    let title = format!("[{label}{focus}]{reference} line {line} of {len}");
     view.host()
         .send(
             "lines",

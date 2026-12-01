@@ -17,6 +17,7 @@ mod c03;
 #[path = "../../p03/history.rs"]
 mod history;
 mod resources;
+mod status;
 
 const ROWS: u16 = 24;
 const COLS: u16 = 100;
@@ -330,6 +331,13 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         _ => "",
     };
     let (args, input, anchor, action): (&[&str], Option<Vec<u8>>, &str, _) = match scenario {
+        "r05" | "r05-bytes" => (&["status"], None, "? untracked.txt", None),
+        "r05-filter" => (
+            &["status", "--", "unstaged.txt"],
+            None,
+            "M unstaged.txt",
+            None,
+        ),
         "small" => (
             &[],
             None,
@@ -609,6 +617,8 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         )?;
         session.master.write_all(b"\r")?;
         steps &= session.anchor(Instant::now(), linked)?.is_some();
+    } else if scenario.starts_with("r05") {
+        steps &= status::steps(&mut session, scenario, evidence)?;
     } else if terminal_case {
         steps &= terminal_steps(&mut session, scenario, pid, &trace)?;
     } else if active_signal {
@@ -1023,7 +1033,18 @@ fn main() -> io::Result<()> {
     if args.first().is_some_and(|arg| arg == "--supervise") {
         return supervise(&args[1..]);
     }
+    if let [option, repo] = args.as_slice() {
+        if option == "--r05-fixture" {
+            return status::fixture(Path::new(repo));
+        }
+        if option == "--r05-byte-fixture" {
+            return status::byte_fixture(Path::new(repo));
+        }
+    }
     if let [option, binary, evidence] = args.as_slice() {
+        if option == "--r05-snapshot" {
+            return status::snapshot(Path::new(binary), Path::new(evidence));
+        }
         if option == "--c03" {
             return c03::run(Path::new(binary), Path::new(evidence));
         }

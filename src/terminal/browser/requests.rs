@@ -165,6 +165,14 @@ impl Browser {
             b"view-close-no-quit" if self.closes_session() => return Ok(false),
             b"view-main" => KeyCode::Char('m'),
             b"view-log" => KeyCode::Char('l'),
+            b"view-status" => {
+                self.open_status()?;
+                return Ok(false);
+            }
+            b"view-stage" => {
+                self.show_stage(true)?;
+                return Ok(false);
+            }
             b"view-close" | b"view-close-no-quit" | b"back" => KeyCode::Char('q'),
             b"view-next" => KeyCode::Tab,
             b"maximize" => KeyCode::Char('O'),
@@ -308,6 +316,15 @@ impl Browser {
                             Some(b"yes" | b"true" | b"1") => b"no".to_vec(),
                             Some(b"no" | b"false" | b"0") => b"yes".to_vec(),
                             None if option == b"wrap-lines" => b"yes".to_vec(),
+                            None if matches!(
+                                option.as_slice(),
+                                b"file-filter"
+                                    | b"status-show-untracked-files"
+                                    | b"status-show-untracked-dirs"
+                            ) =>
+                            {
+                                b"no".to_vec()
+                            }
                             _ => return Ok(false),
                         };
                         (option.clone(), value)
@@ -366,9 +383,15 @@ impl Browser {
 
     fn refresh_for_setting(&mut self, option: &[u8]) -> io::Result<()> {
         let pane = self.panes[self.focus].as_ref().unwrap();
-        if pane.format == Format::Diff
-            && matches!(pane.source, Source::Git { stdin: false, .. })
-            && matches!(option, b"diff-context" | b"diff-options" | b"mailmap")
+        if pane.label == "status"
+            && matches!(
+                option,
+                b"file-filter" | b"status-show-untracked-files" | b"status-show-untracked-dirs"
+            )
+            || pane.label == "stage" && matches!(option, b"diff-context" | b"diff-options")
+            || pane.format == Format::Diff
+                && matches!(pane.source, Source::Git { stdin: false, .. })
+                && matches!(option, b"diff-context" | b"diff-options" | b"mailmap")
         {
             self.refresh()?;
         } else if matches!(pane.label, "main" | "log")
@@ -523,6 +546,9 @@ impl Browser {
         };
         let pane = self.panes[self.focus].as_ref().unwrap();
         let origin = pane.patch.origin(pane.position);
+        let selected = self
+            .selected_change()
+            .and_then(|selection| selection.change.as_ref());
         let oid = pane
             .selected_oid()
             .or_else(|| pane.patch.commit_at(pane.position))
@@ -627,9 +653,9 @@ impl Browser {
                         .map_or(pane.position + 1, |(_, _, line)| line + 1)
                         .to_string()
                         .into(),
-                    b"file" => origin
-                        .as_ref()
-                        .map(|(_, path, _)| (*path).clone())
+                    b"file" => selected
+                        .map(|change| change.path.clone())
+                        .or_else(|| origin.as_ref().map(|(_, path, _)| (*path).clone()))
                         .or_else(|| pane.blob_path.clone())
                         .unwrap_or_default(),
                     b"text" => pane
@@ -646,7 +672,15 @@ impl Browser {
                             remote
                         }
                     }
-                    b"blob" | b"file_old" | b"stash" | b"status" | b"tag" => OsString::new(),
+                    b"file_old" => selected
+                        .map(|change| change.old_path.as_ref().unwrap_or(&change.path).clone())
+                        .unwrap_or_default(),
+                    b"status" => self
+                        .selected_change()
+                        .map(|selection| selection.title())
+                        .unwrap_or_default()
+                        .into(),
+                    b"blob" | b"stash" | b"tag" => OsString::new(),
                     _ => return None,
                 })
             });
@@ -794,7 +828,10 @@ impl Browser {
                     .then(|| pane.patch.file_at(pane.position))
                     .flatten()
                     .map(|path| format!("Changes to '{}'", path.to_string_lossy()));
-                let reference = if let Some(changes) = &changes {
+                let status_title = pane.status_title();
+                let reference = if let Some(title) = status_title.as_deref() {
+                    title
+                } else if let Some(changes) = &changes {
                     changes.as_str()
                 } else if pane.label == "pager" {
                     self.command_title.as_deref().unwrap_or("")
@@ -830,7 +867,7 @@ impl Browser {
                 } else {
                     (pane.top, pane.position, pane.rows.len())
                 };
-                if total > 0 {
+                if total > 0 && pane.status_data.is_none() {
                     title.push_str(&format!(" - {label} {} of {total}", position + 1));
                 }
                 let percent = (top + height).min(total) * 100 / total.max(1);

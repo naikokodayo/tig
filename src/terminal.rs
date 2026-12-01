@@ -288,6 +288,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             if external.exit {
                 return screen.leave();
             }
+            app.refresh_status_after_command()?;
             app.report(result.unwrap_or_else(|error| Some(error.to_string())));
             app.update(&mut views, viewport(size))?;
             dirty = true;
