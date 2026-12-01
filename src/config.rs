@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::git::Context;
+
+mod syntax;
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     style::{Color, Modifier, Style},
@@ -47,25 +49,28 @@ impl Config {
         let builtin = match env::var_os("TIGRC_SYSTEM") {
             Some(path) if path.is_empty() => true,
             Some(path) => {
-                config.file(&home_path(&path, cwd), cwd, 0)?;
+                let _ = config.file(Path::new(&path), cwd, 0);
                 false
             }
-            None => !config.file(Path::new("/usr/local/etc/tigrc"), cwd, 0)?,
+            None => matches!(
+                config.file(Path::new("/usr/local/etc/tigrc"), cwd, 0),
+                Ok(false)
+            ),
         };
-        if builtin {
-            config.read(include_bytes!("../tigrc"), Path::new("<built-in>"), cwd, 0)?;
+        if builtin && config.read(include_bytes!("../tigrc"), Path::new("<built-in>"), cwd, 0) {
+            return Err(io::Error::other("Error in built-in config"));
         }
         if let Some(path) = env::var_os("TIGRC_USER") {
             if !path.is_empty() {
-                config.file(&home_path(&path, cwd), cwd, 0)?;
+                let _ = config.file(Path::new(&path), cwd, 0);
             }
         } else {
             let xdg = env::var_os("XDG_CONFIG_HOME")
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "~/.config".into());
-            let path = home_path(&xdg, cwd).join("tig/config");
-            if !config.file(&path, cwd, 0)? {
-                config.file(&home_path(OsStr::new("~/.tigrc"), cwd), cwd, 0)?;
+            let path = Path::new(&xdg).join("tig/config");
+            if matches!(config.file(&path, cwd, 0), Ok(false)) {
+                let _ = config.file(Path::new("~/.tigrc"), cwd, 0);
             }
         }
         if let Some(diff) = env::var_os("TIG_DIFF_OPTS").filter(|value| !value.is_empty()) {
@@ -106,60 +111,8 @@ impl Config {
                     if values.is_empty() {
                         values.push(Vec::new());
                     }
-                    self.settings.insert(name.to_vec(), values);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn file(&mut self, path: &Path, cwd: &Path, depth: usize) -> io::Result<bool> {
-        if depth >= 32 {
-            return Err(io::Error::other("too many nested tigrc sources"));
-        }
-        match fs::read(path) {
-            Ok(bytes) => {
-                self.read(&bytes, path, cwd, depth)?;
-                Ok(true)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn read(&mut self, bytes: &[u8], origin: &Path, cwd: &Path, depth: usize) -> io::Result<()> {
-        let mut line = Vec::new();
-        for (i, part) in bytes.split(|&byte| byte == b'\n').enumerate() {
-            let part = part.trim_ascii_end();
-            if let Some(part) = part.strip_suffix(b"\\")
-                && !part.trim_ascii_start().starts_with(b"#")
-                && !part.trim_ascii_start().starts_with(b"bind ")
-            {
-                line.extend_from_slice(part);
-                continue;
-            }
-            line.extend_from_slice(part);
-            let args = words(&line, true);
-            line.clear();
-            let mut args = match args {
-                Ok(args) => args,
-                Err(error) => {
-                    eprintln!("tig warning: {}:{}: {error}", origin.display(), i + 1);
-                    continue;
-                }
-            };
-            match args.as_slice() {
-                [command, path] if command == b"source" => {
-                    let path = home_path(OsStr::from_bytes(path), cwd);
-                    if !self.file(&path, cwd, depth + 1)? {
-                        eprintln!("tig warning: File does not exist: {}", path.display());
-                    }
-                }
-                [command, quiet, path] if command == b"source" && quiet == b"-q" => {
-                    let path = home_path(OsStr::from_bytes(path), cwd);
-                    self.file(&path, cwd, depth + 1)?;
-                }
-                _ => {
+                    let mut args = vec![b"set".to_vec(), name.to_vec(), b"=".to_vec()];
+                    args.extend(values);
                     self.set(&mut args);
                 }
             }
@@ -167,17 +120,122 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn set(&mut self, args: &mut [Vec<u8>]) -> bool {
-        match args {
-            [command, name, op, value @ ..]
-                if command == b"set" && op == b"=" && !value.is_empty() =>
+    fn file(&mut self, origin: &Path, cwd: &Path, depth: usize) -> io::Result<bool> {
+        if origin.as_os_str().is_empty() {
+            return Ok(true);
+        }
+        if depth >= 32 {
+            return Err(io::Error::other("too many nested tigrc sources"));
+        }
+        let path = home_path(origin.as_os_str(), cwd);
+        match fs::read(&path) {
+            Ok(bytes) => {
+                if self.read(&bytes, origin, cwd, depth) {
+                    eprintln!("tig warning: Errors while loading {}.", path.display());
+                }
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(io::Error::other(format!(
+                "Error loading file {}: {error}",
+                path.display()
+            ))),
+        }
+    }
+
+    fn read(&mut self, bytes: &[u8], origin: &Path, cwd: &Path, depth: usize) -> bool {
+        let mut line = Vec::new();
+        let mut errors = false;
+        let mut lineno = 0;
+        for part in bytes.split_inclusive(|&byte| byte == b'\n') {
+            lineno += 1;
+            if let Some(part) = part.strip_suffix(b"\\\n") {
+                line.extend_from_slice(part);
+                line.extend_from_slice(b"  ");
+                continue;
+            }
+            line.extend_from_slice(part);
+            let result = self.read_line(&line, cwd, depth);
+            line.clear();
+            if let Err(error) = result {
+                eprintln!("tig warning: {}:{lineno}: {error}", origin.display());
+                errors = true;
+            }
+        }
+        if !line.trim_ascii().is_empty() {
+            if let Err(error) = self.read_line(&line, cwd, depth) {
+                eprintln!("tig warning: {}:{}: {error}", origin.display(), lineno + 1);
+                errors = true;
+            }
+        }
+        errors
+    }
+
+    fn read_line(&mut self, line: &[u8], cwd: &Path, depth: usize) -> Result<(), String> {
+        let line = line.split(|&byte| byte == b'#').next().unwrap();
+        let mut args = words(line, false).map_err(|error| syntax::bad_words(line, error))?;
+        if args.first().is_some_and(|command| command == b"source") {
+            let (path, quiet) = match args.as_slice() {
+                [_, path] => (path, false),
+                [_, flag, path] if flag == b"-q" => (path, true),
+                [_, flag, _] => {
+                    return Err(format!(
+                        "Invalid source option: {}",
+                        String::from_utf8_lossy(flag)
+                    ))
+                }
+                _ => return Err("Invalid source command: source [-q] <path>".into()),
+            };
+            let origin = Path::new(OsStr::from_bytes(path));
+            if !self
+                .file(origin, cwd, depth + 1)
+                .map_err(|error| error.to_string())?
+                && !quiet
             {
+                return Err(format!("File does not exist: {}", origin.display()));
+            }
+            return Ok(());
+        }
+        self.set_checked(&mut args)
+    }
+
+    pub(crate) fn set(&mut self, args: &mut [Vec<u8>]) -> bool {
+        self.set_checked(args).is_ok()
+    }
+
+    pub(crate) fn set_checked(&mut self, args: &mut [Vec<u8>]) -> Result<(), String> {
+        if args.is_empty() {
+            return Ok(());
+        }
+        let warning = syntax::validate(self, args)?;
+        if !self.store(args) {
+            return Err("Invalid configuration command".into());
+        }
+        warning.map_or(Ok(()), Err)
+    }
+
+    fn store(&mut self, args: &mut [Vec<u8>]) -> bool {
+        match args {
+            [command, name, op, value @ ..] if command == b"set" && op == b"=" => {
                 normalize_option(name);
+                if name.ends_with(b"-view") {
+                    self.settings.retain(|key, _| {
+                        !key.strip_prefix(name.as_slice())
+                            .is_some_and(|tail| tail.starts_with(b"-"))
+                    });
+                } else if syntax::column_assignment(name)
+                    && let Some(bundle) = value.first()
+                {
+                    for (i, expr) in bundle.split(|&byte| byte == b',').enumerate() {
+                        let (property, setting) = column_expression(i, expr);
+                        let key = [name.as_slice(), b"-", property].concat();
+                        self.settings.insert(key, vec![setting.to_vec()]);
+                    }
+                    return true;
+                }
                 self.settings.insert(std::mem::take(name), value.to_vec());
             }
-            [command, name, op, value @ ..]
-                if command == b"set" && op == b"+=" && !value.is_empty() =>
-            {
+            [command, name, op, value @ ..] if command == b"set" && op == b"+=" => {
                 normalize_option(name);
                 self.settings
                     .entry(std::mem::take(name))
@@ -217,7 +275,14 @@ impl Config {
                 let binding = Binding {
                     spelling: std::mem::take(keys),
                     keys: parsed,
-                    request: request.to_vec(),
+                    request: if request[0].starts_with(b":toggle ") {
+                        request[0]
+                            .split(|&byte| byte == b' ')
+                            .map(<[u8]>::to_vec)
+                            .collect()
+                    } else {
+                        request.to_vec()
+                    },
                     order: self.binding_order,
                 };
                 if let Some(current) = bindings.iter_mut().find(|old| old.keys == binding.keys) {
@@ -232,7 +297,35 @@ impl Config {
     }
 
     pub(crate) fn value(&self, name: &[u8]) -> Option<&[u8]> {
-        self.settings.get(name)?.first().map(Vec::as_slice)
+        let values = self.settings.get(name).or_else(|| {
+            if syntax::column_assignment(name) {
+                self.settings.get(&[name, b"-display"].concat())
+            } else {
+                None
+            }
+        })?;
+        values.first().map(Vec::as_slice)
+    }
+
+    pub(crate) fn column(&self, view: &[u8], name: &[u8], property: &[u8]) -> Option<&[u8]> {
+        let key = [view, b"-", name, b"-", property].concat();
+        self.value(&key).or_else(|| {
+            self.values(view).iter().find_map(|word| {
+                let mut parts = word.splitn(2, |&byte| byte == b':');
+                if parts.next()? != name {
+                    return None;
+                }
+                parts
+                    .next()
+                    .unwrap_or_default()
+                    .split(|&byte| byte == b',')
+                    .enumerate()
+                    .map(|(i, expr)| column_expression(i, expr))
+                    .filter(|(key, _)| *key == property)
+                    .map(|(_, value)| value)
+                    .last()
+            })
+        })
     }
 
     pub(crate) fn enabled(&self, name: &[u8], default: bool) -> bool {
@@ -352,6 +445,16 @@ impl Config {
             }
         }
         out.flush()
+    }
+}
+
+fn column_expression(index: usize, expr: &[u8]) -> (&[u8], &[u8]) {
+    if let Some(eq) = expr.iter().position(|&byte| byte == b'=') {
+        (&expr[..eq], &expr[eq + 1..])
+    } else if index == 0 && !matches!(expr, b"graph" | b"refs" | b"local" | b"use-author") {
+        (b"display", expr)
+    } else {
+        (expr, b"yes")
     }
 }
 
@@ -537,6 +640,81 @@ pub(crate) fn expand(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn option_updates_preserve_argument_bytes_and_column_precedence() -> io::Result<()> {
+        let mut config = Config::default();
+        let mut set = |line: &[u8]| config.set_checked(&mut words(line, false).unwrap());
+        set(b"set log-options = '--grep=\xff subject'").unwrap();
+        set(b"set log-options += --minimal").unwrap();
+        set(b"set mailmap = yes").unwrap();
+        assert_eq!(
+            set(b"set mailmap += no").unwrap_err(),
+            "Option mailmap does not support +="
+        );
+        set(b"set main-view = author:full,width=5 commit-title:yes,graph,refs").unwrap();
+        set(b"set main-view-commit-title-refs = yes").unwrap();
+        set(b"set main-view-commit-title = yes,refs=no").unwrap();
+        assert_eq!(
+            config.values(b"log-options"),
+            [b"--grep=\xff subject".to_vec(), b"--minimal".to_vec()]
+        );
+        assert!(config.enabled(b"mailmap", false));
+        assert_eq!(
+            config.column(b"main-view", b"commit-title", b"refs"),
+            Some(b"no".as_slice())
+        );
+        assert_eq!(
+            config.column(b"main-view", b"commit-title", b"graph"),
+            Some(b"yes".as_slice())
+        );
+        assert!(config.set(&mut words(b"set main-view = commit-title:yes,refs", false)?));
+        assert_eq!(
+            config.column(b"main-view", b"commit-title", b"refs"),
+            Some(b"yes".as_slice())
+        );
+        assert_eq!(config.column(b"main-view", b"author", b"width"), None);
+        assert!(config.set(&mut words(b"set refs-view-id = no", false)?));
+        assert_eq!(config.value(b"refs-view-id"), Some(b"no".as_slice()));
+        assert!(config.set(&mut words(
+            b"set grep-view = file-name:yes,width=5,maxwidth=10% text",
+            false
+        )?));
+        assert_eq!(
+            config.column(b"grep-view", b"file-name", b"width"),
+            Some(b"5".as_slice())
+        );
+        assert_eq!(
+            config.column(b"grep-view", b"file-name", b"maxwidth"),
+            Some(b"10%".as_slice())
+        );
+        for (setting, delimiter) in [("utf-8", "⋯"), ("''", "~"), ("ab", "~"), ("_", "_")] {
+            assert!(config.set(&mut words(
+                format!("set truncation-delimiter = {setting}").as_bytes(),
+                false
+            )?));
+            assert_eq!(
+                config.value(b"truncation-delimiter"),
+                Some(delimiter.as_bytes())
+            );
+        }
+        assert_eq!(
+            config
+                .set_checked(&mut words(b"bind diff [ diff-context-down", false)?)
+                .unwrap_err(),
+            "diff-context-down has been replaced by `:toggle diff-context -1'"
+        );
+        let (request, _) = config.binding("diff", &parse_keys(b"[")?);
+        assert_eq!(
+            request.unwrap(),
+            [
+                b":toggle".to_vec(),
+                b"diff-context".to_vec(),
+                b"-1".to_vec()
+            ]
+        );
+        Ok(())
+    }
 
     #[test]
     fn quotes_and_variable_expansion_preserve_argument_bytes() {
