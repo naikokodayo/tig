@@ -14,9 +14,12 @@ RUSTC="$(rustup which --toolchain 1.97.0 rustc)" \
 
 Cargo installs the `tig` executable under `bin` in its install root, normally
 `~/.cargo/bin/tig`. Put that directory on PATH, then run `tig --version` and
-`tig` in a Git repository. Cargo installs only the executable. The frozen
-upstream manuals remain available from link:docs/macos-release.md[the
-release notes].
+`tig` in a Git repository. Cargo installs only the executable. The checkout includes the
+link:doc/manual.adoc[upstream manual], link:doc/tig.1.adoc[command reference],
+link:doc/tigrc.5.adoc[configuration reference], and link:tigrc[default tigrc].
+Use the references alongside `tig --help` and the in-app help. See the
+link:docs/macos-release.md[release notes] for shell completions, sample
+configurations, and optional helpers.
 
 == Custom install root and uninstall
 

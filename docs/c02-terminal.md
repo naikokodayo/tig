@@ -1,6 +1,6 @@
 # C02 生产终端宿主
 
-实现基于上游 C 行为基准 `d0e095978f15f90f273cb3dc7c496d65d290afe6`、已在 Apple Silicon 同机补测通过的 NSH 原型，以及 C01 接口提交 `6f0cbf340cdc0e4c73947ca8fc05eb77188a4a76`。上游 `src/display.c` 的分栏阈值与 `done_display` 恢复顺序用于 C02 验收。原型与原有 PTY 断言保留。 [P04 采用复跑](p04-retest.md) · [上游显示实现](../src/display.c)
+实现基于上游 C 行为基准 `d0e095978f15f90f273cb3dc7c496d65d290afe6`、已在 Apple Silicon 同机补测通过的 NSH 原型，以及 C01 接口提交 `6f0cbf340cdc0e4c73947ca8fc05eb77188a4a76`。上游 `src/display.c` 的分栏阈值与 `done_display` 恢复顺序用于 C02 验收。原型与原有 PTY 断言保留。 [P04 采用复跑](p04-retest.md) · [上游显示实现](https://github.com/jonas/tig/blob/d0e095978f15f90f273cb3dc7c496d65d290afe6/src/display.c)
 
 - 生产 `tig` 直接挂载 Rust AppView。会话守卫打开实际控制终端，检查前台组，独立处理 stdin/键盘与输出，退出时恢复备用屏、光标和原 termios。暂停时先交还终端，前台继续时重新读取当前尺寸和终端属性。与 C 一致，交还终端时 `TCSAFLUSH` 丢弃 Tig 会话待输入。
 - `Enter` 打开选中提交的详情并聚焦子栏，`Tab` 切焦，`O` 放大当前栏并可再次按下恢复，`q` 从详情返回，`Q` 退出。按上游默认阈值在左右与上下布局间随尺寸切换。
