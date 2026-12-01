@@ -270,7 +270,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         Err(error) => return Err(io::Error::other(error)),
     };
     let profile = std::env::var_os("TIG_P03_RESOURCES").is_some();
-    let notify = profile || matches!(scenario, "signal" | "suspend");
+    let terminal_case = scenario.starts_with("c02-");
+    let active_signal = matches!(scenario, "signal" | "c02-signal");
+    let notify = profile || active_signal || scenario == "suspend";
     let no_tty = scenario == "no-tty";
     let expected_error = match scenario {
         "no-tty" => "controlling terminal",
@@ -339,7 +341,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             None,
         ),
         "rev" => (&["--stdin"], Some(b"HEAD\n".to_vec()), "p01-small", None),
-        "focus" | "signal" | "suspend" => (&[], None, "p01-history-0256", None),
+        "focus" | "signal" | "suspend" | "c02-session" | "c02-cancel" | "c02-signal" => {
+            (&[], None, "p01-history-0256", None)
+        }
         "pager-scroll" => (
             &[],
             Some(
@@ -402,6 +406,25 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     }
     if profile {
         cmd.env("TIG_P03_RESOURCES", evidence.canonicalize()?);
+    }
+    let trace = evidence.canonicalize()?.join("git-processes.txt");
+    if terminal_case {
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../c02");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let real_git = std::env::split_paths(&path)
+            .map(|dir| dir.join("git"))
+            .find(|git| git.is_file())
+            .ok_or_else(|| io::Error::other("git not found"))?;
+        let shim_path =
+            std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&path)))
+                .map_err(io::Error::other)?;
+        cmd.env("PATH", shim_path)
+            .env("TIG_C02_REAL_GIT", real_git)
+            .env("TIG_C02_TRACE", &trace)
+            .env(
+                "TIG_C02_BLOCK_SHOW",
+                if scenario == "c02-session" { "0" } else { "1" },
+            );
     }
     cmd.arg(binary)
         .args(args)
@@ -551,7 +574,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         )?;
         session.master.write_all(b"\r")?;
         steps &= session.anchor(Instant::now(), linked)?.is_some();
-    } else if scenario == "signal" {
+    } else if terminal_case {
+        steps &= terminal_steps(&mut session, scenario, pid, &trace)?;
+    } else if active_signal {
         unsafe { check(libc::kill(pid, libc::SIGTERM))? };
     } else if scenario == "suspend" {
         session.master.write_all(b"\x1a")?;
@@ -624,7 +649,7 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         )?;
     }
     let last = session.screen.screen().contents();
-    let quit = expected_error.is_empty() && scenario != "signal";
+    let quit = expected_error.is_empty() && !active_signal;
     let quitting = Instant::now();
     let exit = session.finish(quit)?;
     let timeout = exit.is_none();
@@ -646,7 +671,7 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         format!("{before:?}\n{after:?}\n"),
     )?;
     let expected_exit = exit.is_some_and(|status| {
-        if scenario == "signal" {
+        if active_signal {
             status.signal() == Some(libc::SIGTERM)
         } else if expected_error.is_empty() {
             status.success()
@@ -679,7 +704,8 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         (unsafe { libc::kill(-(session.child.id() as libc::pid_t), 0) == -1 })
             && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     };
-    let success = recovered && group_gone;
+    let git_gone = !terminal_case || terminal_processes_gone(&trace, scenario, limit)?;
+    let success = recovered && group_gone && git_gone;
     let elapsed_field = |value: Option<u128>| value.map(|n| n.to_string()).unwrap_or_default();
     println!(
         "{}\t{}\t{elapsed}\t{}\t{}\t{timeout}\t{restored}\t{}\t{success}\t{cursor}",
@@ -695,6 +721,124 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     );
     fs::write(evidence.join("reaped.txt"), format!("{group_gone}\n"))?;
     Ok(success)
+}
+
+fn terminal_steps(
+    session: &mut Session,
+    scenario: &str,
+    pid: i32,
+    trace: &Path,
+) -> io::Result<bool> {
+    fn key(session: &mut Session, key: u8, found: impl Fn(&str) -> bool) -> io::Result<bool> {
+        session.master.write_all(&[key])?;
+        let passed = session.wait_for(Instant::now(), found)?.is_some();
+        if !passed {
+            eprintln!(
+                "C02 key {key:#04x} missed the expected screen:\n{}",
+                session.screen.screen().contents()
+            );
+        }
+        Ok(passed)
+    }
+    let split = |screen: &str| {
+        screen
+            .lines()
+            .any(|line| line.contains("[main ") && line.contains("[diff*]"))
+            && screen.contains("diff --git")
+    };
+    let mut pass = key(session, b'\r', split)?;
+    if scenario == "c02-signal" {
+        unsafe { check(libc::kill(pid, libc::SIGTERM))? };
+        return Ok(pass);
+    }
+    if scenario == "c02-session" {
+        pass &= key(session, b'O', |screen| {
+            screen.contains("[diff*]") && !screen.contains("[main ")
+        })?;
+        pass &= key(session, b'O', split)?;
+        session.resize()?;
+        pass &= session
+            .wait_for(Instant::now(), |screen| {
+                screen
+                    .lines()
+                    .position(|line| line.contains("[diff*]"))
+                    .is_some_and(|row| row >= 10)
+                    && screen.contains("[main ")
+            })?
+            .is_some();
+    }
+    pass &= key(session, b'\t', |screen| {
+        screen.contains("[main*]") && screen.contains("[diff ]")
+    })?;
+    pass &= key(session, b'j', |screen| {
+        screen.contains("[main*] line 2 of 256") && screen.contains("    p01-history-0255")
+    })?;
+    if scenario == "c02-session" {
+        let runs = |command: &str| {
+            fs::read_to_string(trace).is_ok_and(|trace| {
+                trace
+                    .lines()
+                    .filter(|line| line.split_once(' ').is_some_and(|(_, cmd)| cmd == command))
+                    .count()
+                    == if command == "log" { 2 } else { 3 }
+            })
+        };
+        pass &= key(session, b'R', |screen| {
+            runs("log")
+                && screen.contains("[main*] line 2 of 256")
+                && screen.contains("    p01-history-0255")
+        })?;
+        pass &= key(session, b'\t', |screen| screen.contains("[diff*]"))?;
+        pass &= key(session, b'R', |screen| {
+            runs("show") && screen.contains("    p01-history-0255")
+        })?;
+        pass &= key(session, b'q', |screen| {
+            screen.contains("[main*] line 2 of 256") && !screen.contains("[diff")
+        })?;
+    } else {
+        pass &= key(session, b'z', |screen| {
+            screen.contains("Stopped loading the diff view")
+        })?;
+        pass &= terminal_processes_gone(trace, scenario, session.limit)?;
+    }
+    Ok(pass)
+}
+
+fn terminal_processes_gone(trace: &Path, scenario: &str, limit: Duration) -> io::Result<bool> {
+    let trace = fs::read_to_string(trace)?;
+    let entries: Vec<(i32, &str)> = trace
+        .lines()
+        .map(|line| {
+            let (pid, cmd) = line
+                .split_once(' ')
+                .ok_or_else(|| io::Error::other("invalid process trace"))?;
+            Ok((pid.parse().map_err(io::Error::other)?, cmd))
+        })
+        .collect::<io::Result<_>>()?;
+    let commands: Vec<_> = entries.iter().map(|&(_, cmd)| cmd).collect();
+    let expected = match scenario {
+        "c02-session" => &["log", "show", "show", "log", "show"][..],
+        "c02-cancel" => &["log", "show", "descendant", "show", "descendant"],
+        _ => &["log", "show", "descendant"],
+    };
+    let since = Instant::now();
+    let alive =
+        |pid: i32, cmd: &str| unsafe { libc::kill(if cmd == "show" { -pid } else { pid }, 0) == 0 };
+    loop {
+        if entries.iter().all(|&(pid, cmd)| !alive(pid, cmd)) {
+            return Ok(commands == expected);
+        }
+        if since.elapsed() >= limit {
+            eprintln!("residual Git fixture processes: {entries:?}");
+            for &(pid, cmd) in &entries {
+                if cmd == "show" && alive(pid, cmd) {
+                    unsafe { libc::kill(-pid, libc::SIGKILL) };
+                }
+            }
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn main() -> io::Result<()> {

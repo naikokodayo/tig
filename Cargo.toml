@@ -1,0 +1,16 @@
+[package]
+name = "tig"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+nsh-core = { version = "=0.7.2", default-features = false }
+nsh-platform-tui = { version = "=0.7.2", default-features = false }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+# Level-triggered input keeps a key ready when Darwin reports SIGWINCH with it.
+crossterm = { version = "=0.29.0", default-features = false, features = ["use-dev-tty"] }
+libc = "0.2"
+signal-hook = "0.4"
