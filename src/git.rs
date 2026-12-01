@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+use std::{
+    ffi::{OsStr, OsString},
+    io,
+    os::unix::ffi::OsStringExt,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+mod read;
+pub use read::{OutputStatus, ReadEvent, ReadEventKind, ReadProcess};
+
+#[derive(Debug)]
+pub struct Context {
+    pub cwd: PathBuf,
+    alias_work_tree: Option<PathBuf>,
+}
+
+impl Context {
+    pub fn new(cwd: PathBuf) -> Self {
+        Self {
+            cwd,
+            alias_work_tree: None,
+        }
+    }
+
+    pub fn from_invocation(cwd: PathBuf, git_prefix: Option<&OsStr>) -> io::Result<Self> {
+        if let Some(prefix) = git_prefix.filter(|prefix| !prefix.is_empty()) {
+            let cwd = cwd.canonicalize()?;
+            let subdir = cwd.join(prefix).canonicalize()?;
+            if !subdir.is_dir() {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+            Ok(Self {
+                cwd: subdir,
+                alias_work_tree: Some(cwd),
+            })
+        } else {
+            Ok(Self::new(cwd))
+        }
+    }
+
+    pub fn command(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        forward_stdin: bool,
+    ) -> Command {
+        let mut command = Command::new("git");
+        command.current_dir(&self.cwd).arg("--no-pager").args(args);
+        command.stdin(if forward_stdin {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        });
+        if let Some(work_tree) = &self.alias_work_tree {
+            command
+                .env("GIT_WORK_TREE", work_tree)
+                .env("GIT_PREFIX", "");
+        }
+        command
+    }
+
+    /// Use for paths from Git output or a view selection. CLI pathspecs use command().
+    pub fn literal_path_command(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        paths: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Command {
+        let mut command = self.command(["--literal-pathspecs"], false);
+        command.args(args).arg("--").args(paths);
+        // Git rejects combinations of the global pathspec modes.
+        for key in [
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+        ] {
+            command.env_remove(key);
+        }
+        command
+    }
+
+    pub fn discover(&self) -> io::Result<Option<Repo>> {
+        let output = self
+            .command(
+                [
+                    "rev-parse",
+                    "--is-bare-repository",
+                    "--is-inside-work-tree",
+                    "--absolute-git-dir",
+                ],
+                false,
+            )
+            .env("LC_ALL", "C")
+            .output()?;
+        if output.status.code() == Some(128)
+            && output
+                .stderr
+                .starts_with(b"fatal: not a git repository (or any of the parent directories")
+        {
+            return Ok(None);
+        }
+        let stdout = checked(output)?;
+        let mut fields = stdout.splitn(3, |&byte| byte == b'\n');
+        let bare = parse_bool(fields.next())?;
+        let inside_work_tree = parse_bool(fields.next())?;
+        let git_dir = as_path(fields.next().ok_or_else(invalid_repo_output)?.to_vec())?;
+        let work_tree = if inside_work_tree {
+            Some(as_path(self.rev_parse("--show-toplevel")?)?)
+        } else {
+            None
+        };
+        Ok(Some(Repo {
+            git_dir,
+            work_tree,
+            bare,
+        }))
+    }
+
+    fn rev_parse(&self, option: &str) -> io::Result<Vec<u8>> {
+        checked(self.command(["rev-parse", option], false).output()?)
+    }
+
+    /// Fresh reference snapshot. Git prohibits spaces and newlines in ref names.
+    pub fn refs(&self) -> io::Result<Vec<Reference>> {
+        let output = self
+            .command(["show-ref", "--head", "--dereference"], false)
+            .output()?;
+        if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
+            return Ok(Vec::new());
+        }
+        checked(output)?
+            .split_inclusive(|&byte| byte == b'\n')
+            .map(|line| {
+                let line = line.strip_suffix(b"\n").unwrap_or(line);
+                let mut fields = line.splitn(2, |&byte| byte == b' ');
+                let oid = fields.next().unwrap();
+                let name = fields.next().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid Git ref record")
+                })?;
+                Ok(Reference {
+                    oid: oid.to_vec(),
+                    name: OsString::from_vec(name.to_vec()),
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Repo {
+    pub git_dir: PathBuf,
+    pub work_tree: Option<PathBuf>,
+    pub bare: bool,
+}
+
+impl Repo {
+    pub fn discover(cwd: &Path) -> io::Result<Option<Self>> {
+        Context::new(cwd.to_path_buf()).discover()
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Reference {
+    pub oid: Vec<u8>,
+    pub name: OsString,
+}
+
+fn checked(output: Output) -> io::Result<Vec<u8>> {
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(io::Error::other(OutputStatus {
+            status: output.status,
+            stderr: output.stderr,
+        }))
+    }
+}
+
+fn invalid_repo_output() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid Git repository discovery output",
+    )
+}
+
+fn parse_bool(value: Option<&[u8]>) -> io::Result<bool> {
+    match value {
+        Some(b"true") => Ok(true),
+        Some(b"false") => Ok(false),
+        _ => Err(invalid_repo_output()),
+    }
+}
+
+fn as_path(mut bytes: Vec<u8>) -> io::Result<PathBuf> {
+    // Git appends one LF even when the Unix path already contains one.
+    if bytes.pop() != Some(b'\n') || bytes.is_empty() {
+        return Err(invalid_repo_output());
+    }
+    Ok(OsString::from_vec(bytes).into())
+}
+
+/// Accumulate NUL-delimited Git machine output across arbitrary pipe boundaries.
+#[derive(Default)]
+pub struct NulFrames {
+    partial: Vec<u8>,
+}
+
+impl NulFrames {
+    pub fn push(&mut self, bytes: &[u8], mut record: impl FnMut(&[u8])) {
+        for part in bytes.split_inclusive(|&byte| byte == 0) {
+            if let Some(complete) = part.strip_suffix(b"\0") {
+                if self.partial.is_empty() {
+                    record(complete);
+                } else {
+                    self.partial.extend_from_slice(complete);
+                    record(&self.partial);
+                    self.partial.clear();
+                }
+            } else {
+                self.partial.extend_from_slice(part);
+            }
+        }
+    }
+
+    pub fn finish(self) -> io::Result<()> {
+        if self.partial.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete Git NUL record",
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

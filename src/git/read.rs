@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+use std::{
+    fmt,
+    io::{self, Read},
+    net::Shutdown,
+    os::{
+        fd::AsRawFd,
+        unix::{net::UnixStream, process::CommandExt},
+    },
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        mpsc::{SyncSender, TrySendError},
+        Arc,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+#[derive(Debug)]
+pub struct OutputStatus {
+    pub status: ExitStatus,
+    pub stderr: Vec<u8>,
+}
+
+impl fmt::Display for OutputStatus {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "git {}", self.status)?;
+        if !self.stderr.is_empty() {
+            write!(
+                formatter,
+                ": {}",
+                String::from_utf8_lossy(&self.stderr).trim_end()
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for OutputStatus {}
+
+#[derive(Debug)]
+pub struct ReadEvent {
+    pub request_id: u64,
+    pub kind: ReadEventKind,
+}
+
+#[derive(Debug)]
+pub enum ReadEventKind {
+    Batch(Vec<u8>),
+    Finished(OutputStatus),
+    Error(io::Error),
+}
+
+pub struct ReadProcess {
+    stop: UnixStream,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ReadProcess {
+    /// The receiver should retire this request ID before cancelling. Batches
+    /// already enqueued remain available to drain. The wake callback must return
+    /// promptly so the worker can observe cancellation.
+    pub fn spawn(
+        request_id: u64,
+        mut command: Command,
+        events: SyncSender<ReadEvent>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> io::Result<Self> {
+        let (cancel, stop) = UnixStream::pair()?;
+        cancel.set_nonblocking(true)?;
+        let child = ReadChild(Some(
+            command
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .spawn()?,
+        ));
+        let worker = thread::Builder::new()
+            .name("tig-git-read".into())
+            .spawn(move || {
+                let send = |kind| {
+                    let mut event = ReadEvent { request_id, kind };
+                    while !cancelled(&cancel) {
+                        match events.try_send(event) {
+                            Ok(()) => {
+                                wake();
+                                return true;
+                            }
+                            Err(TrySendError::Full(pending)) => {
+                                event = pending;
+                                thread::park_timeout(Duration::from_millis(2));
+                            }
+                            Err(TrySendError::Disconnected(_)) => return false,
+                        }
+                    }
+                    false
+                };
+                let result = read_child(child, &cancel, &send);
+                match result {
+                    Ok(Some(status)) => {
+                        send(ReadEventKind::Finished(status));
+                    }
+                    Err(error) => {
+                        send(ReadEventKind::Error(error));
+                    }
+                    Ok(None) => {}
+                }
+            })?;
+        Ok(Self {
+            stop,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = self.stop.shutdown(Shutdown::Write);
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for ReadProcess {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+fn cancelled(mut stream: &UnixStream) -> bool {
+    loop {
+        match stream.read(&mut [0]) {
+            Ok(_) => return true,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return error.kind() != io::ErrorKind::WouldBlock,
+        }
+    }
+}
+
+struct ReadChild(Option<Child>);
+
+impl Drop for ReadChild {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            // SAFETY: this unreaped child owns its process group.
+            unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+            let _ = child.wait();
+        }
+    }
+}
+
+fn read_child(
+    mut child: ReadChild,
+    cancel: &UnixStream,
+    send: &impl Fn(ReadEventKind) -> bool,
+) -> io::Result<Option<OutputStatus>> {
+    let process = child.0.as_mut().unwrap();
+    let mut stdout = process.stdout.take();
+    let mut stderr = process.stderr.take();
+    let mut errors = Vec::new();
+    let mut bytes = [0; 64 * 1024];
+
+    loop {
+        let pipes_closed = stdout.is_none() && stderr.is_none();
+        if pipes_closed && let Some(status) = process.try_wait()? {
+            child.0 = None;
+            return Ok(Some(OutputStatus {
+                status,
+                stderr: errors,
+            }));
+        }
+        let mut descriptors = [
+            cancel.as_raw_fd(),
+            stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+        ]
+        .map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: descriptors is a live, initialized array for the duration of poll().
+        let ready = unsafe {
+            libc::poll(
+                descriptors.as_mut_ptr(),
+                descriptors.len() as _,
+                if pipes_closed { 10 } else { -1 },
+            )
+        };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if descriptors[0].revents != 0 {
+            return Ok(None);
+        }
+        if descriptors[1].revents != 0 {
+            match read(stdout.as_mut().unwrap(), &mut bytes)? {
+                0 => stdout = None,
+                count if !send(ReadEventKind::Batch(bytes[..count].to_vec())) => return Ok(None),
+                _ => {}
+            }
+        }
+        if descriptors[2].revents != 0 {
+            match read(stderr.as_mut().unwrap(), &mut bytes)? {
+                0 => stderr = None,
+                count => errors.extend_from_slice(&bytes[..count]),
+            }
+        }
+    }
+}
+
+fn read(pipe: &mut impl Read, bytes: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match pipe.read(bytes) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
