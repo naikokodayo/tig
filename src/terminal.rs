@@ -310,6 +310,11 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
             dirty = true;
         }
 
+        if pick && app.finish_pick() {
+            screen.leave()?;
+            return Ok(app.picked.take());
+        }
+
         let new_size = size_for(&screen)?;
         if size != new_size {
             size = new_size;

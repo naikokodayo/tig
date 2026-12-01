@@ -31,3 +31,11 @@ chmod +x "$probe/original"
 本机为 Apple M1 Pro 和 macOS 26.6（25G5057c）。冻结 C 二进制 SHA-256 为 `9b0e7b74184243e1b5c75a7e9f46fd971a5acb4940c4d09fc23689f5240e4c72`，原包装器为 `de85aa86709806461f1cc28d21989a6e06957d9592b196fee12057f6c58a90b3`。原始文件和日志见 `/tmp/tig-pick-worker/accepted`。C 和 Rust 以相同的 16 项场景配对，候选另外验证了兼容入口、普通历史、普通管道 pager 和编辑器 tty 交接。Cargo 源码包的独立安装根含 arm64 的 `tig` 和 `tig-pick`，源包保留锁文件、许可证和兼容入口。
 
 本轮复用 P01 的 Rust PTY、前台进程监督和 Git 夹具。保留原 16 组配对及四组候选专项，另补测一组无 `--` 的含空格路径参数，并断言 Rust Git trace 记录了生产的 `rev-parse --no-revs --no-flags` 分类调用。两侧使用同一隔离的双提交 SHA-1 夹具。选择结果同时与 Git 的完整 OID、另一侧的 stdout 及原始 wait 对照。合并后的证据见 `/tmp/tig-pick-rust-merge`，此前证据仍保留在 `/tmp/tig-pick-worker/accepted`。
+
+## 初始行与 Enter
+
+在 `b21bc579f8604d30cf84ded3d2d495bf5fddbc07` 上复现 `tig-pick +2` 的竞态。冻结 C 返回第二行的 `7503463c591ef49d9625c59bded5b1a5d19cef15`，Rust 提前返回第一行的 `837b31f18cd831d83eaacc1c7dd4d97ac0ac917b`。两侧均退出 0 并恢复 termios。历史行已经可以显示时，本地更改行的投影仍未完成，初始行号也尚未应用。选择绑定现在记住 Enter，并使用原有初始行解析得到的行完成选择。
+
+修复范围是 picker 的选择绑定及其延迟完成。普通 Tig 的历史加载、初始行解析、视口及 Git 参数处理保持现有路径。已经定位的 picker 行继续立即选择。路径、`--stdin`、本地更改行、管道 pager 及编辑器交接在原有 17 项冻结配对和四项候选专项里复跑。普通历史另用 P01 的 `large-history` 读取 10 万提交并按 `Z` 到尾。冻结 `test/main/start-on-line-test` 的普通 `+42` 屏幕断言在候选父提交和修复后均失败，两版输出逐字节相同，显示第 15 行及相同 OID；冻结 C 显示第 42 行。
+
+协调者的原始失败见 `/tmp/tig-final-pick.ftqcH0/pty.log` 及其 `paired/{c,rust}/initial-line/`。独立复现、复跑和普通历史对照见 `/tmp/tig-pick-initial-fix`。上述 Rust 1.97.0 离线锁定构建和 `--tig-pick` 复跑命令仍适用；大历史另用 `tig-pty-baseline BIN FIXTURE NEW-EVIDENCE-DIR large-history`。

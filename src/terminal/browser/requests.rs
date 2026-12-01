@@ -156,18 +156,8 @@ impl Browser {
         self.command_keys.clear();
         if let Some(request) = request {
             if self.config.pick && request[0] == crate::config::PICK_COMMIT {
-                let pane = self.panes[self.focus].as_ref().unwrap();
-                self.picked = if pane.local_selection().is_some() {
-                    // The upstream main view exposes a null commit ID for local changes.
-                    Some("0".repeat(40))
-                } else {
-                    pane.selected_oid()
-                        .filter(|oid| {
-                            oid.len() == 40 && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        })
-                        .map(str::to_owned)
-                };
-                return Ok(true);
+                self.pending_pick = Some(self.focus);
+                return Ok(self.finish_pick());
             }
             return self.request(&request, area);
         }
@@ -180,6 +170,30 @@ impl Browser {
             self.key(key.code, area)?;
         }
         Ok(false)
+    }
+
+    pub(in crate::terminal) fn finish_pick(&mut self) -> bool {
+        let Some(index) = self.pending_pick else {
+            return false;
+        };
+        let Some(pane) = &self.panes[index] else {
+            self.pending_pick = None;
+            return false;
+        };
+        // Startup row numbers count the local-change rows, which may arrive after history.
+        if pane.initial_history && pane.center_selection && pane.pending_line.is_some() {
+            return false;
+        }
+        self.pending_pick = None;
+        self.picked = if pane.local_selection().is_some() {
+            // The upstream main view exposes a null commit ID for local changes.
+            Some("0".repeat(40))
+        } else {
+            pane.selected_oid()
+                .filter(|oid| oid.len() == 40 && oid.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .map(str::to_owned)
+        };
+        true
     }
 
     pub(in crate::terminal) fn command_line(
