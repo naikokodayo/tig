@@ -3,6 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     convert::TryFrom,
     fs, io,
+    io::Write,
     path::Path,
     str::FromStr,
 };
@@ -22,7 +23,7 @@ fn read<T: FromStr>(path: &Path) -> Option<T> {
 }
 
 // Git Trace2's exit records have a numeric t_abs in seconds.
-fn git_times(trace: &str) -> (usize, Vec<u64>) {
+pub(crate) fn git_times(trace: &str) -> (usize, Vec<u64>) {
     let starts = trace
         .lines()
         .filter(|line| line.starts_with(r#"{"event":"start","#))
@@ -69,6 +70,7 @@ fn percentile(sorted: &[u64], rank: usize) -> u64 {
     sorted[(sorted.len() * rank).div_ceil(100) - 1]
 }
 
+#[allow(dead_code)]
 fn main() -> io::Result<()> {
     assert_eq!(
         git_times(concat!(
@@ -83,14 +85,20 @@ fn main() -> io::Result<()> {
 
     let dir = std::env::args_os().nth(1).expect("usage: summary RUN-DIR");
     if dir == "--timebase" {
-        let mut info = Timebase { numer: 0, denom: 0 };
-        if unsafe { mach_timebase_info(&mut info) } != 0 || info.numer == 0 || info.denom == 0 {
-            return Err(io::Error::other("mach_timebase_info failed"));
-        }
-        println!("{}\t{}", info.numer, info.denom);
-        return Ok(());
+        return timebase(io::stdout().lock());
     }
-    let dir = Path::new(&dir);
+    write(Path::new(&dir), io::stdout().lock())
+}
+
+pub(crate) fn timebase(mut out: impl Write) -> io::Result<()> {
+    let mut info = Timebase { numer: 0, denom: 0 };
+    if unsafe { mach_timebase_info(&mut info) } != 0 || info.numer == 0 || info.denom == 0 {
+        return Err(io::Error::other("mach_timebase_info failed"));
+    }
+    writeln!(out, "{}\t{}", info.numer, info.denom)
+}
+
+pub(crate) fn write(dir: &Path, mut out: impl Write) -> io::Result<()> {
     let raw_timebase = fs::read_to_string(dir.join("mach-timebase.tsv"))?;
     let timebase: Vec<u128> = raw_timebase
         .split_whitespace()
@@ -213,7 +221,10 @@ fn main() -> io::Result<()> {
         }
     }
     fs::write(dir.join("resources.tsv"), extra)?;
-    println!("phase\tscenario\timplementation\ttotal\tfailed\tmetric\tn\tp50\tp95\tmax");
+    writeln!(
+        out,
+        "phase\tscenario\timplementation\ttotal\tfailed\tmetric\tn\tp50\tp95\tmax"
+    )?;
     for ((phase, scenario, implementation), group) in &mut groups {
         for (metric, values) in METRICS.iter().zip(&mut group.values) {
             let prefix = format!(
@@ -223,15 +234,16 @@ fn main() -> io::Result<()> {
                 values.len()
             );
             if values.is_empty() {
-                println!("{prefix}\t\t\t");
+                writeln!(out, "{prefix}\t\t\t")?;
             } else {
                 values.sort_unstable();
-                println!(
+                writeln!(
+                    out,
                     "{prefix}\t{}\t{}\t{}",
                     percentile(values, 50),
                     percentile(values, 95),
                     values[values.len() - 1]
-                );
+                )?;
             }
         }
     }
