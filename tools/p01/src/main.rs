@@ -19,6 +19,7 @@ mod history;
 mod k01;
 mod r04;
 mod resources;
+mod search;
 mod status;
 mod w02;
 
@@ -1231,6 +1232,16 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
     }
+    if let [option, baseline, candidate, frozen, evidence] = args.as_slice() {
+        if option == "--search-history" {
+            return search::run(
+                Path::new(baseline),
+                Path::new(candidate),
+                Path::new(frozen),
+                Path::new(evidence),
+            );
+        }
+    }
     if let [option, baseline, candidate, evidence] = args.as_slice() {
         if option == "--k01" {
             return k01::run(
@@ -1244,6 +1255,7 @@ fn main() -> io::Result<()> {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
         eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot|--w02 BIN NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --k01 C_BIN RUST_BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --search-history C_BIN RUST_BIN FROZEN_TEST_TMP_MAIN NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;
