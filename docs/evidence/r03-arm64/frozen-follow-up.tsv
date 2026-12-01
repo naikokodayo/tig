@@ -1,0 +1,19 @@
+test	c_status	c_passed	c_failed	rust_status	rust_passed	rust_failed	failure
+test/blame/blob-blame-test	pass	1	0	pass	1	0	-
+test/blame/default-test	pass	4	0	pass	4	0	-
+test/blame/initial-diff-test	pass	2	0	pass	2	0	-
+test/blame/navigation-parent-test	pass	1	0	pass	1	0	-
+test/blame/revargs-test	pass	2	0	pass	2	0	-
+test/blame/start-on-line-test	pass	1	0	pass	1	0	-
+test/blame/stash-test	pass	3	0	pass	3	0	-
+test/blob/wrap-lines-test	pass	1	0	fail	0	1	wrapped.screen != expected/wrapped.screen
+test/grep/default-test	pass	9	0	pass	9	0	-
+test/grep/editor-test	pass	2	0	fail	1	1	editor.log != expected/editor.log
+test/grep/refspec-test	pass	2	0	pass	2	0	-
+test/grep/start-on-line-test	pass	1	0	pass	1	0	-
+test/tree/chdir-test	pass	8	0	pass	8	0	-
+test/tree/default-test	pass	7	0	pass	7	0	-
+test/tree/file-name-test	pass	4	0	pass	4	0	-
+test/tree/recurse-test	pass	1	0	pass	1	0	-
+test/tree/submodule-editor-test	pass	6	0	fail	5	1	editor.log not found
+test/tree/worktree-editor-test	pass	6	0	fail	5	1	editor.log not found

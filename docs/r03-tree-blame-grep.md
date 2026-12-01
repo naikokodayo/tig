@@ -57,3 +57,15 @@ W02 可从 `Browser::file_selection()` 获取只读 `FileSelection`。其 `path`
 该单一候选通过 R03 的 6 项、R02 的 12 项、R04 的 9 项、R05 的 3 项真实 PTY，以及 `r04-cross`。R05 和交叉场景的仓库快照逐字节一致。K01 的 C 和 Rust 各 4 项 PTY 通过。另一场 24×100 PTY 中验证了树与实时帮助返回、帮助直达状态、状态经帮助进入树后返回，以及预览进入帮助后返回。四组屏幕和前后 termios 分别逐字节一致。原始证据位于本机 `/tmp/tig-r03-integrate.GJZdpF`，其中 `paired-integrated` 和 `final` 保存命令、屏幕、终端字节、构建和原始回放日志。
 
 冻结原脚本保留原断言。C 沿用 18/18 项、61/61 条断言结果，整合后的 Rust 通过 5/18 项、44/61 条断言。grep 的 `:g` 进入同一检索提示，连续查询和无结果画面补齐，`grep/default-test` 的 9 条断言全部通过。K01 合入后 `blame/stash-test` 的 diff 初始屏幕也通过。剩余差异包括树排序列与特殊路径显示、grep refspec 的子窗格位置、blame 父提交和溯源后的视口与列、归属的 stash 回放、树到 blob 的折行，以及 W02 的外部编辑器。 [整合后逐项结果](evidence/r03-arm64/integrated-original.tsv)
+
+## 冻结点后的只读屏幕补齐
+
+从 `3aeefeb04edcc487c461ad91a00c93cf25da0971` 快进到共同冻结点 `bb2d8b2b77e0750ad88423f9ffac02802c8eadc1`。修复代码提交为 `40e1ba0a48394d99c1ab84d88fd3012781219952`。
+
+树排序保留原行号、父目录以及 Git 路径字节，按显示字段循环。树显示遵循 Git 文件名转义与 `core.quotePath`。grep refspec 打开文件时等待目标行加载，再在子窗格内定位。blame 在重载时保留可见窗口，显示重命名来源和配置列，并可横向滚动。进入 diff 时应用选中文件过滤，可在该 diff 内切换，且保存源行与视口。stash 补丁的删除行从第一父提交追溯。树中显式打开文件时最大化 blob，Enter 仍可分栏浏览。
+
+程序在 Apple Silicon、macOS 26.6（25G5057c）上使用 Rust 1.97.0 及相同锁图进行离线 release 构建，24 项锁定单测通过。候选 SHA-256 为 `98fde36b4d6204c8f47552dd950be1a76a0cb6c2b4fbf39c62130bdef5d8d3a3`。同一候选通过 R03 的 6 项及 R02 的 12 项真实 PTY。K01 的 C 和 Rust 各通过 4 项 PTY。额外以 40 列真实 PTY 从树显式打开 blob，显示 5 个折行，前后 termios 一致。
+
+冻结脚本和断言沿用上文的 K02 复跑命令。固定 C 的既有结果为 18/18 项、61/61 条。Rust 从 44/61 提升到 **14/18 项、57/61 条**。树默认排序、特殊路径、grep refspec 子窗格和所有 blame 脚本均通过。剩余四条保留原诊断。两项树编辑器报告 `editor.log not found`，grep 编辑器报告 `editor.log != expected/editor.log`，均属于 W02。折行报告 `wrapped.screen != expected/wrapped.screen`。实际视口、五行和标题与 C 相同，C 按 UTF-8 字节为制表符展开七个空格，K01 按显示单元展开五个，造成第四、五行分割差异。 [逐项结果](evidence/r03-arm64/frozen-follow-up.tsv)
+
+本机证据位于 `/tmp/tig-r03-parity.jqCy3T`。最终 PTY 在 `paired-delivery`，构建、R02、K01、折行及原始差分日志在 `delivery`。
