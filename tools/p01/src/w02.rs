@@ -2,13 +2,19 @@
 use super::*;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-fn git(repo: &Path, args: &[&OsStr]) -> io::Result<Vec<u8>> {
-    let result = Command::new("/usr/bin/git")
+pub(super) fn fixture_git(repo: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/git");
+    command
         .current_dir(repo)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    command
+}
+
+fn git(repo: &Path, args: &[&OsStr]) -> io::Result<Vec<u8>> {
+    let result = fixture_git(repo)
         .args([
             "-c",
             "user.name=W02",
