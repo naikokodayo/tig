@@ -76,6 +76,10 @@ jobs:
             test -x "$tool"
           done
           for formula in ncurses readline pcre2; do
+            if [ ! -d "/opt/homebrew/opt/$formula/lib" ]; then
+              HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
+                /opt/homebrew/bin/brew install "$formula"
+            fi
             test -d "/opt/homebrew/opt/$formula/lib" || { echo "Missing frozen C dependency: $formula" >&2; exit 1; }
           done
           rustc="$(rustup which --toolchain 1.97.0 rustc)"

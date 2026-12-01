@@ -37,7 +37,7 @@ lipo -archs "$tig_probe/install/bin/tig-pick"
   printf '%s\n' "$candidate" | cmp - "$tig_probe/release/release-passed"
 ```
 
-配对前确认候选包含 `27c78f45d74a8dda5e4b3cdac03e02d06898fc5f` 和固定上游 `d0e09597` 的完整 ancestry。冻结 C 使用 runner 上现有的系统工具和 Homebrew ncurses、readline、pcre2，缺少前提会让任务失败。原配对的 `strict-exit`、`strict.log`、`pair/results.tsv` 和两侧 make 原日志与发布分类 `release.tsv` 分别保留。CI 在失败时也上传已生成证据，包括候选身份、哈希清单、冻结与候选源归档和定向补测输出。完整 target、依赖缓存、夹具仓库和宿主环境均不属于上传范围。定向 `--smoke` 只用于本地诊断。
+配对前确认候选包含 `27c78f45d74a8dda5e4b3cdac03e02d06898fc5f` 和固定上游 `d0e09597` 的完整 ancestry。冻结 C 使用 runner 上的系统工具和 Homebrew ncurses、readline、pcre2。CI 仅安装缺少的 formula，然后核验其库目录。安装失败或库目录仍缺失都会让任务失败。原配对的 `strict-exit`、`strict.log`、`pair/results.tsv` 和两侧 make 原日志与发布分类 `release.tsv` 分别保留。CI 在失败时也上传已生成证据，包括候选身份、哈希清单、冻结与候选源归档和定向补测输出。完整 target、依赖缓存、夹具仓库和宿主环境均不属于上传范围。定向 `--smoke` 只用于本地诊断。
 
 
 本机在 `8545e5dedb88060d819dc8666904d02ea4e6378a` 校验了工作流 YAML、各 Bash 步骤语法、历史预检与身份检查。用同版门禁对相邻已验收提交 `dc66b0c8218ea77c0b9c4860a4105ae87aa28166` 执行 `k02-release --smoke <完整 SHA> <新目录>`，四个定向分类和输入哈希核验通过，未产生发布通过标记。工作流提取出的 small/status 步骤用这次构建的 Tig 通过真实 PTY 烟测。另用模拟退出值验证门禁非零退出或旧 SHA 标记都会阻断 CI。证据见 `/tmp/tig-ci.aGUX9X` 的 `gate.log`、`release/release.tsv`、`gate-tests.log`、`ci-smoke.log`、`ci-verdict-check.log` 和 `smoke-hashes.log`。完整第五轮、最终候选和真实 GitHub 运行仍待发布集成。
