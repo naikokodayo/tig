@@ -14,6 +14,8 @@ use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 mod c03;
+#[path = "../../p03/history.rs"]
+mod history;
 mod resources;
 
 const ROWS: u16 = 24;
@@ -654,7 +656,19 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         session.master.write_all(b"\r")?;
     }
 
-    if profile && ready.is_some() {
+    let idle_implementation = if scenario == "large-split" && profile {
+        std::env::var_os("TIG_L01_IDLE")
+    } else {
+        None
+    };
+    let idle_ready = match idle_implementation.as_deref() {
+        Some(implementation) if response.is_some() && steps => {
+            wait_history(&mut session, evidence, implementation)?
+        }
+        Some(_) => false,
+        None => true,
+    };
+    if profile && ready.is_some() && idle_ready {
         while session.read(0)? {}
         let settled = Instant::now();
         while settled.elapsed() < Duration::from_millis(150) {
@@ -682,7 +696,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         )?;
     }
     let last = session.screen.screen().contents();
-    let quit = expected_error.is_empty() && !active_signal;
+    let quit = expected_error.is_empty()
+        && !active_signal
+        && (idle_implementation.is_none() || session.observed_exit.is_none());
     let quitting = Instant::now();
     let exit = session.finish(quit)?;
     let timeout = exit.is_none();
@@ -740,7 +756,7 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     };
     let git_gone = !terminal_case || terminal_processes_gone(&trace, scenario, limit)?;
-    let success = recovered && group_gone && git_gone;
+    let success = recovered && group_gone && git_gone && idle_ready;
     let elapsed_field = |value: Option<u128>| value.map(|n| n.to_string()).unwrap_or_default();
     println!(
         "{}\t{}\t{elapsed}\t{}\t{}\t{timeout}\t{restored}\t{}\t{success}\t{cursor}",
@@ -756,6 +772,51 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     );
     fs::write(evidence.join("reaped.txt"), format!("{group_gone}\n"))?;
     Ok(success)
+}
+
+fn wait_history(
+    session: &mut Session,
+    evidence: &Path,
+    implementation: &OsStr,
+) -> io::Result<bool> {
+    let candidate = match implementation.to_str() {
+        Some("nsh") => true,
+        Some("c") => false,
+        _ => return Err(io::Error::other("TIG_L01_IDLE must be c or nsh")),
+    };
+    let path = evidence.join("git.jsonl");
+    let started = Instant::now();
+    while started.elapsed() < session.limit {
+        session.read(10)?;
+        if session.exit()?.is_some() {
+            return Ok(false);
+        }
+        let screen = session.screen.screen().contents();
+        let trace = match fs::read_to_string(&path) {
+            Ok(trace) => trace,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if let Some((pid, exit)) = history::load_proof(&trace, &screen, candidate, pid_gone) {
+            fs::write(evidence.join("after-load.screen"), screen)?;
+            fs::write(evidence.join("history-exit.json"), format!("{exit}\n"))?;
+            fs::write(
+                evidence.join("history-reaped.txt"),
+                format!("{pid}\ttrue\n"),
+            )?;
+            return Ok(true);
+        }
+    }
+    fs::write(
+        evidence.join("history-timeout.txt"),
+        "history load did not complete\n",
+    )?;
+    Ok(false)
+}
+
+fn pid_gone(pid: i32) -> bool {
+    (unsafe { libc::kill(pid, 0) } == -1)
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 fn terminal_steps(
@@ -985,6 +1046,25 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_history_pid_blocks_idle_even_with_an_exit_record() -> io::Result<()> {
+        let mut child = Command::new("/bin/sleep").arg("60").spawn()?;
+        let pid = child.id();
+        let sid = format!("history-P{pid:08x}");
+        let trace = format!(
+            r#"{{"event":"start","sid":"{sid}"}}
+{{"event":"cmd_name","sid":"{sid}","name":"log","hierarchy":"log"}}
+{{"event":"exit","sid":"{sid}","code":0}}
+"#
+        );
+        let live = history::load_proof(&trace, "", false, pid_gone);
+        child.kill()?;
+        child.wait()?;
+        assert!(live.is_none());
+        assert!(history::load_proof(&trace, "", false, pid_gone).is_some());
+        Ok(())
+    }
 
     #[test]
     fn pty_decodes_visible_screen_and_preserves_size() -> io::Result<()> {

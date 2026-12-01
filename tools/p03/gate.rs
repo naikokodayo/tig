@@ -3,11 +3,11 @@ use super::*;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Default)]
-struct Metric {
-    total: u64,
-    failed: Option<u64>,
-    n: u64,
-    value: Option<u64>,
+pub(super) struct Metric {
+    pub(super) total: u64,
+    pub(super) failed: Option<u64>,
+    pub(super) n: u64,
+    pub(super) value: Option<u64>,
 }
 
 fn invalid(row: &str) -> io::Error {
@@ -18,7 +18,9 @@ pub(super) fn write(path: &Path, out: impl Write) -> io::Result<()> {
     gate(&fs::read_to_string(path)?, out)
 }
 
-fn gate(summary: &str, mut out: impl Write) -> io::Result<()> {
+pub(super) type Metrics<'a> = BTreeMap<(&'a str, &'a str, &'a str, &'a str), Metric>;
+
+pub(super) fn metrics(summary: &str) -> io::Result<Metrics<'_>> {
     let mut lines = summary.lines();
     if lines.next()
         != Some("phase\tscenario\timplementation\ttotal\tfailed\tmetric\tn\tp50\tp95\tmax")
@@ -72,6 +74,11 @@ fn gate(summary: &str, mut out: impl Write) -> io::Result<()> {
         }
     }
 
+    Ok(metrics)
+}
+
+fn gate(summary: &str, mut out: impl Write) -> io::Result<()> {
+    let metrics = metrics(summary)?;
     writeln!(out, "scenario\tmetric\tc\tnsh\tbudget\tdecision")?;
     for scenario in p03::SCENARIOS {
         let lookup = |phase, metric| {
@@ -147,7 +154,7 @@ fn decision(pass: bool) -> &'static str {
     }
 }
 
-fn budget_quarters(metric: &str, c: u64) -> Option<u128> {
+pub(super) fn budget_quarters(metric: &str, c: u64) -> Option<u128> {
     let c = u128::from(c);
     match metric {
         "first_us" => Some((c * 5).max((c + 50_000) * 4)),
@@ -157,7 +164,7 @@ fn budget_quarters(metric: &str, c: u64) -> Option<u128> {
     }
 }
 
-fn format_quarters(value: u128) -> String {
+pub(super) fn format_quarters(value: u128) -> String {
     if value % 4 == 0 {
         (value / 4).to_string()
     } else {

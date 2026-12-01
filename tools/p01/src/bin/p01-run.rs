@@ -11,10 +11,16 @@ use std::process::{self, Command, Stdio};
 
 #[path = "../../../p03/gate.rs"]
 mod gate;
+#[path = "../../../p03/history.rs"]
+mod history;
+#[path = "../../../p03/idle.rs"]
+mod idle;
 #[path = "../../../p02/check.rs"]
 mod p02;
 #[path = "../../../p03/run.rs"]
 mod p03;
+#[path = "../../../p03/summary.rs"]
+mod p03_summary;
 #[path = "../summary.rs"]
 mod summary;
 
@@ -579,7 +585,7 @@ fn executable(path: &Path) -> bool {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: p01-run NEW-RUN-DIR [WARM-REPETITIONS] [PROTOTYPE-BINARY]\n       p01-run --summary SAMPLES.tsv\n       p01-run --p02-check NEW-RUN-DIR\n       p01-run --p03-run NEW-RUN-DIR C-BINARY LEGACY-BINARY NSH-BINARY\n       p01-run --p03-gate SUMMARY.tsv");
+    eprintln!("usage: p01-run NEW-RUN-DIR [WARM-REPETITIONS] [PROTOTYPE-BINARY]\n       p01-run --summary SAMPLES.tsv\n       p01-run --p02-check NEW-RUN-DIR\n       p01-run --p03-run NEW-RUN-DIR C-BINARY LEGACY-BINARY NSH-BINARY\n       p01-run --p03-gate SUMMARY.tsv\n       p01-run --l01-idle NEW-RUN-DIR FIXED-P04-PERFORMANCE-DIR C-BINARY NSH-BINARY\n       p01-run --l01-idle-check RUN-DIR\n       p01-run --l01-original RUN-DIR");
     process::exit(2);
 }
 
@@ -596,10 +602,23 @@ fn main() {
         [mode, path, c, legacy, nsh] if mode == "--p03-run" => {
             p03::run(Path::new(path), [c, legacy, nsh].map(Path::new))
         }
+        [mode, path, fixture, c, nsh] if mode == "--l01-idle" => {
+            idle::run(Path::new(path), Path::new(fixture), [c, nsh].map(Path::new))
+        }
+        [mode, path] if mode == "--l01-idle-check" => idle::check(Path::new(path)),
+        [mode, path] if mode == "--l01-original" => idle::original(Path::new(path)),
         [mode, ..]
-            if ["--summary", "--p02-check", "--p03-run", "--p03-gate"]
-                .iter()
-                .any(|flag| mode == *flag) =>
+            if [
+                "--summary",
+                "--p02-check",
+                "--p03-run",
+                "--p03-gate",
+                "--l01-idle",
+                "--l01-idle-check",
+                "--l01-original",
+            ]
+            .iter()
+            .any(|flag| mode == *flag) =>
         {
             usage()
         }
