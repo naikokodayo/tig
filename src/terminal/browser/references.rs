@@ -262,16 +262,32 @@ pub(in crate::terminal) fn history_decorations(
         if !item.visible || (item.rank == 8 && !replaced.insert(item.oid.clone())) {
             continue;
         }
-        let (left, right) = match item.rank {
-            2 | 3 => ('{', '}'),
-            5 | 6 => ('<', '>'),
-            8 => ('~', '~'),
-            _ => ('[', ']'),
+        let (kind, fallback): (&[u8], (&str, &str)) = match item.rank {
+            2 | 3 => (b"remote", ("{", "}")),
+            5 | 6 => (b"tag", ("<", ">")),
+            8 => (b"replace", ("~", "~")),
+            _ => (b"branch", ("[", "]")),
         };
+        let (left, right) = config
+            .values(b"reference-format")
+            .iter()
+            .rev()
+            .find_map(|word| {
+                let index = word.windows(kind.len()).position(|part| part == kind)?;
+                let (left, right) = (&word[..index], &word[index + kind.len()..]);
+                Some((
+                    std::str::from_utf8(left).ok()?,
+                    std::str::from_utf8(right).ok()?,
+                ))
+            })
+            .unwrap_or(fallback);
+        if left == "hide:" && right.is_empty() {
+            continue;
+        }
         let text = decorations.entry(item.oid).or_default();
-        text.push(left);
+        text.push_str(left);
         text.push_str(&item.name.to_string_lossy());
-        text.push(right);
+        text.push_str(right);
         text.push(' ');
     }
     Ok(decorations)
@@ -564,7 +580,8 @@ impl PaneState {
             return Ok(());
         };
         let options = HistoryOptions::from_config(config);
-        let (mut parser, args) = History::command(options, &[revision.clone(), "--".into()], false);
+        let (mut parser, args) =
+            History::command(options.clone(), &[revision.clone(), "--".into()], false);
         if options.refs {
             parser.decorations = history_decorations(context, config)?;
         }
