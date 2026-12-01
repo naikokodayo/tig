@@ -30,3 +30,32 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 C 为 18 项通过、94 条通过断言。Rust 为 18 项失败，记录 24 条通过及 108 条失败标记。两侧因相同的外部 diff-highlight 条件各跳过 1 项。原始断言保持原样。本次生产候选缺少 C03 的脚本路由与屏幕导出，原脚本常在等待输入和查找导出文件时失败，详细记录在临时目录的 `original-final` 和 `original-c.log`。 [逐项结果](evidence/r02-arm64/results.tsv) · [K02 接入条件](k02-replay.md)
 
 后续集成需要将折行配置和 mailmap 开关接到 C03，由 R03 提供 hunk 行的 blame 来源追踪。当前 blob 使用补丁所指的提交侧和行号。组合 diff 的统计跳转可识别文件段，按块追踪当前解析双侧 unified diff。K01 负责完整的终端宽度与颜色兼容，K02 负责原始断言回放。
+
+## 合入统一基线
+
+先在合入提交 `45335658c49a3b9fba5cfdfa935062c32cd1ab5b` 合并 `5bbefa17844a8c382544bf863b8e2e3bc51251d3`，再在 `89ada30ffcd2d8d1e1905b881ec348ca4a9dc1bc` 合并 `9c6e11a8e047e9c78c6738a2ffe3ec2ff939b0bc`，保留已验收的历史列和 Rust 测试驱动。最终受验代码为 `83f6662f68d60b1198fb09926a2a2bd782f20a9a`，arm64 产物 SHA-256 为 `7c9606106e3e771620a25e325cba33d3c43514f917382de4c2bcf2ca9dd7585d`。
+
+- 按键和脚本通过 C03 的同一请求分发。Enter 处理统计跳转，`view-diff` 打开独立详情，`view-blob` 保留补丁侧与行号。独立详情的 `next` 移动当前行，仍有父视图的分栏详情沿父提交移动。主题按折行后的可见行映射，行号读取各视图的列配置，折行读取 `wrap-lines`。既有 `#` 绑定走配置切换，PTY 夹具自己为 `W` 绑定 `:toggle wrap-lines`。
+- `save-display` 复用历史列、折行和行号布局，`save-view` 输出 diff 统计单元，`save-options` 沿用 C03。Git diff 配置统一应用于初次显示、关联提交和刷新，补丁刷新按文件与源行重定位。C02 的终端恢复和 SIGTERM 路径保持原样。
+
+### 后续视图接口
+
+- R03 用 `Browser::open_blob(oid, Some(path), line)` 打开提交中的文件，也可传 blob OID 和 `None`。路径为 `OsStr`，行号从零开始。补丁的 `Patch::origin(row)` 提供对应提交侧、原字节路径和行号，blame 可据此解析祖先后调用同一个入口。
+- R04 用 `Browser::open_diff_at(oid, focus)` 打开已解析提交，关联详情按配置选择焦点。
+- R05 维持独立的 staged、unstaged Git 数据源，可对所读补丁复用 `Patch::read`、`jump` 和 `file_at`。有可解析对象时使用同一个 blob 入口。工作树或暂存区中的实时内容应由 R05 的视图数据源负责。
+
+### 最终复验
+
+使用上文锁定命令构建并通过 15 个 Rust 单测。C 与 Rust 各通过 12 个真实 PTY 用例，另通过 Rust 的 Git 树原字节路径、C02 SIGTERM 退出 1 和 Git 进程组回收，以及 C03 的 11 个 PTY 会话。原始 19 项使用独立冻结源码树、默认超时和原始断言，候选以 `SYSTEM_TIG=1` 接入。复跑脚本、命令、C 与 Rust 的屏幕和 PTY 数据保留在 `/tmp/tig-r02-merged.xaGqA0` 的 `delivery-replay` 和 `pty-delivery`。
+
+C 通过 18 项和 94 条断言。Rust 通过 6 项，共 44 条通过断言，12 项仍失败，共 50 条失败断言。两侧以相同原因跳过 diff-highlight 颜色测试。Rust 通过的是提交标题折行、diff 统计视图数据、diff stdin、最大化导航、分栏转独立详情导航和 diff 折行。 [合入后逐项结果](evidence/r02-arm64/merged-results.tsv)
+
+原始屏幕差异集中在以下路径。
+
+- `diff-context` 和 `diff-wdiff-context` 各通过两个初始屏幕。范围变更后的八张屏幕仍有偏移。普通 diff 从 U3 改为 U4 时，Rust 首行多前移一行，从 Author 开始。U10 的 Rust 标题为 92%，C 为 89%。word diff 的行重定位还需要解析 Git 的分词块。
+- `start-on-line` 选中同一条第 42 行，Rust 仍从前一文件的统计区起画，C 从选中行附近起画。 `diff-stat-split` 的历史列已对齐，剩余差异包括右侧统计的文件列宽与标题裁剪。
+- `diff-highlight` 的三条 stderr 断言通过。外部高亮后的屏幕仍不同。普通、子模块及附加工作树的 editor 用例缺失 `editor.log`，另有路径前缀、补丁视口和选择位置差异。子模块统计编辑操作亦有同类缺口。
+- `blob/wrap-lines` 的脚本依赖 R03 的树文件选择，当前无法到达 blob。 `diff/line-number` 依赖 R05 的暂存变化详情，Rust 输出普通提交行号 6，C 输出暂存文件行号 1。
+- `main/stdin` 的日期、作者、引用和顺序已对齐，Rust 仍为 `--no-walk --stdin` 的五条独立提交显示 `o` 图标。C 在该模式省略图标。
+
+验证结果支持在复用上述接口的基础上并行开展 R03、R04 和 R05。剩余冻结断言保留为后续视图、编辑器与 K02 的工作项。
