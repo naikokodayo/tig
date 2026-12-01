@@ -1123,7 +1123,7 @@ impl Browser {
                             || pane.paths.is_some())
                     {
                         pane.status = Some(output.to_string());
-                    } else if !output.status.success() {
+                    } else if !output.status.success() && !pane.external_pager {
                         if pane.initial_history
                             && pane.rows.is_empty()
                             && (self.config.pick || output.unknown_revision())

@@ -52,3 +52,13 @@ diff 的单行滚动同步移动视口和选中行，编辑器在冻结用例中
 Rust 1.97.0 锁定离线 arm64 release 构建通过，28 项应用和 8 项工具单测通过。二进制 SHA-256 为 `188447f8bc434f5b228ae664b34a86486f1b40920d2e365ea1c74cce08339609`。六个 W02 PTY、W01/W02 交叉会话、W01 索引锁及两种过期校验均通过。交叉驱动等待编辑后状态重读完成才提交暂存请求。
 
 本机证据在 `/tmp/tig-editor-k02.ZVnDjAbQ`。其中 `c`、`baseline`、`final` 保存冻结配对结果，`replay.sh` 记录固定源码归档和原 Makefile 命令，`w02-final`、`w01-final` 保存隔离 PTY、索引、路径和工作树证据。复跑方法与前文的离线构建及 PTY 驱动一致。
+
+## K02 第三轮空命令 pager
+
+从 `3f9be12d9cad9c20acc34c33cc79b6c5d563b309` 修复 `:!%(cmdlineargs)` 和 `:!%(fileargs)`。变量为空且占据程序位时，复用现有 pager，直接显示 0%。后续 argv 不会被提升为程序。非空命令在启动目录中按原字节 argv 执行，stderr 与 stdout 共用 pager 管道。C 同样会为不存在的命令显示空 pager，已启动命令的非零状态也不会关闭 pager。
+
+用冻结 C `d0e095978f15f90f273cb3dc7c496d65d290afe6` 与本轮 Rust 在两棵新归档源码树内运行原 Makefile。两侧的 `regressions/github-1136-test` 均记录 8 条 `[OK]`、0 条 `[FAIL]` 并以 0 退出，包含两种空 pager 和原有的两组 `:echo` 检查。第三轮 Rust 原记录为 5 条通过、4 条失败，其中一次意外退出额外生成失败记录。配对的 `tigrc/empty-quoted-args-test`、`prompt/exec-test` 各为 2/2、4/4。`main/branch-var-test` 仍为 C 3/3、Rust 2/3。该项缺的是主视图选中提交对应的分支，当前展开仍回退到仓库 HEAD 分支。
+
+Rust 1.97.0 的 arm64 锁定离线构建通过，Tig 与 picker 各 33 项单测通过。候选 Tig SHA-256 为 `d6c44854bf9bdbe424cfcda2c9d42135a7954bc8f80864e38776dde5d3c3f115`。W02 六个场景和 W01/W02 交叉 PTY、W01 三类写入安全，以及 picker 的 17 个 C/Rust 配对和 4 个 Rust 专项场景通过。
+
+真实输出在 `/tmp/tig-empty-pager.ftEf9dI7`。两棵冻结源码树的 `test/tmp/` 保存原断言，`c.log` 和 `candidate.log` 保存 Makefile 输出。另用同一临时仓库和两个真实二进制运行 `probe.sh`，六份屏幕逐字节相同，分别覆盖启动子目录、命令缺失、空列表参数的边界、非零退出的 stderr、空程序位后跟其他参数，以及含引号、空格和 Unicode 的文件参数。`w01`、`w02` 和 `pick` 保存真实 PTY 及前后状态。

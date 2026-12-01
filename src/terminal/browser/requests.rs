@@ -6,7 +6,10 @@ use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 use std::{
     ffi::OsStr,
     io::Write,
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -889,25 +892,20 @@ impl Browser {
                 );
                 continue;
             }
-            match arg {
-                b"%(revargs)" => {
-                    if revs.is_empty() {
-                        expanded.push(OsString::new())
-                    } else {
-                        expanded.extend_from_slice(revs)
+            let list = match arg {
+                b"%(revargs)" => Some(revs),
+                b"%(fileargs)" => Some(files),
+                b"%(cmdlineargs)" => Some(self.launch_args.as_slice()),
+                _ => None,
+            };
+            if let Some(list) = list {
+                if list.is_empty() {
+                    if (pager && expanded.is_empty()) || (!pager && arg != b"%(cmdlineargs)") {
+                        expanded.push(OsString::new());
                     }
+                } else {
+                    expanded.extend_from_slice(list);
                 }
-                b"%(fileargs)" => {
-                    if files.is_empty() {
-                        expanded.push(OsString::new())
-                    } else {
-                        expanded.extend_from_slice(files)
-                    }
-                }
-                b"%(cmdlineargs)" => expanded.extend_from_slice(&self.launch_args),
-                _ => {}
-            }
-            if matches!(arg, b"%(revargs)" | b"%(fileargs)" | b"%(cmdlineargs)") {
                 continue;
             }
             let result = expand(arg, |name| {
@@ -1043,16 +1041,35 @@ impl Browser {
             }
             expanded.push("--".into());
         }
-        let Some(program) = expanded.first() else {
-            return Ok(());
-        };
-        let mut command = Command::new(program);
-        command.args(&expanded[1..]).current_dir(root);
+        let program = expanded.first().filter(|program| !program.is_empty());
         if pager {
-            command.stdin(Stdio::null());
             let mut pane = PaneState::new("pager", Format::Text, Source::Input);
             pane.external_pager = true;
-            pane.command = Some(self.start(command)?);
+            if let Some(program) = program {
+                let mut command = Command::new(program);
+                command
+                    .args(&expanded[1..])
+                    .current_dir(&self.context.cwd)
+                    .stdin(Stdio::null());
+                // SAFETY: the child pipe is installed before this async-signal-safe dup2.
+                unsafe {
+                    command.pre_exec(|| {
+                        if libc::dup2(libc::STDOUT_FILENO, libc::STDERR_FILENO) == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                match self.start(command) {
+                    Ok(child) => pane.command = Some(child),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                        ) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             self.command_title = Some(
                 expanded
                     .iter()
@@ -1065,6 +1082,11 @@ impl Browser {
             self.zoom = self.panes[0].is_some();
             return Ok(());
         }
+        let Some(program) = program else {
+            return Ok(());
+        };
+        let mut command = Command::new(program);
+        command.args(&expanded[1..]).current_dir(root);
         let external = External {
             command,
             silent: flags.contains(&b'@'),
