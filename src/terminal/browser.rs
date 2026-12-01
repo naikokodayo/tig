@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod paths;
 mod requests;
 pub(super) use requests::External;
 
@@ -47,6 +48,9 @@ enum Format {
     Text,
     Diff,
     Blob,
+    Tree,
+    Grep,
+    Blame,
 }
 
 enum Source {
@@ -55,6 +59,8 @@ enum Source {
 }
 
 struct PaneState {
+    paths: Option<paths::View>,
+    center_selection: bool,
     label: &'static str,
     format: Format,
     source: Source,
@@ -65,6 +71,7 @@ struct PaneState {
     diff_revision: Option<String>,
     pending_patch_line: Option<(String, OsString, usize, usize)>,
     blob_path: Option<OsString>,
+    blob_origin: Option<(Option<String>, OsString)>,
     number_interval: Option<usize>,
     tab_size: usize,
     wrap: bool,
@@ -83,6 +90,8 @@ struct PaneState {
 impl PaneState {
     fn new(label: &'static str, format: Format, source: Source) -> Self {
         Self {
+            paths: None,
+            center_selection: false,
             label,
             format,
             source,
@@ -93,6 +102,7 @@ impl PaneState {
             diff_revision: None,
             pending_patch_line: None,
             blob_path: None,
+            blob_origin: None,
             number_interval: None,
             tab_size: 8,
             wrap: false,
@@ -181,6 +191,7 @@ impl PaneState {
         let bytes = line;
         let line = String::from_utf8_lossy(bytes);
         match self.format {
+            Format::Tree | Format::Grep | Format::Blame => unreachable!("path view parser"),
             Format::History => unreachable!("history parser"),
             Format::Log => {
                 let oid = history::commit_in_log(bytes)
@@ -230,6 +241,11 @@ impl PaneState {
     }
 
     fn batch(&mut self, bytes: &[u8]) {
+        if self.paths.is_some() {
+            // shortcut: decode path views at EOF, stream records when measured view sizes require it.
+            self.partial.extend_from_slice(bytes);
+            return;
+        }
         let before = self.rows.len();
         for chunk in bytes.split_inclusive(|&byte| byte == b'\n') {
             if let Some(line) = chunk.strip_suffix(b"\n") {
@@ -265,7 +281,9 @@ impl PaneState {
     }
 
     fn finish(&mut self) {
-        if !self.partial.is_empty() {
+        if self.paths.is_some() {
+            self.finish_paths();
+        } else if !self.partial.is_empty() {
             self.batch(b"\n");
         }
         self.command = None;
@@ -282,12 +300,15 @@ impl PaneState {
         }
     }
 
-    fn reference(&self) -> Option<&str> {
-        self.blob_path
-            .as_deref()
-            .and_then(std::ffi::OsStr::to_str)
-            .or_else(|| self.patch.commit_at(self.position))
-            .or_else(|| self.selected_oid())
+    fn reference(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.path_reference().or_else(|| {
+            self.blob_path
+                .as_deref()
+                .and_then(std::ffi::OsStr::to_str)
+                .or_else(|| self.patch.commit_at(self.position))
+                .or_else(|| self.selected_oid())
+                .map(Into::into)
+        })
     }
 
     fn selected_oid(&self) -> Option<&str> {
@@ -303,6 +324,9 @@ impl PaneState {
         let row = &self.rows[i];
         if let Some(history) = &self.history {
             return clean(&history.display(i, &row.text), self.tab_size);
+        }
+        if self.paths.is_some() {
+            return self.display_path_row(i);
         }
         match &row.oid {
             Some(oid) if self.format == Format::Raw => {
@@ -364,6 +388,11 @@ impl PaneState {
     }
 
     fn align_viewport(&mut self, width: usize, visible: usize) {
+        if std::mem::take(&mut self.center_selection)
+            && (self.position < self.top || self.position >= self.top.saturating_add(visible))
+        {
+            self.top = self.position.saturating_sub(visible / 2);
+        }
         self.top = self.top.min(self.position);
         if visible > 0 && self.position >= self.top.saturating_add(visible) {
             self.top = self.position + 1 - visible;
@@ -438,6 +467,7 @@ pub(super) struct Browser {
     zoom: bool,
     linked_oid: Option<String>,
     previous_detail: Option<PaneState>,
+    path_history: Vec<paths::LayoutState>,
     context: Context,
     events: Receiver<ReadEvent>,
     sender: SyncSender<ReadEvent>,
@@ -509,6 +539,12 @@ impl Browser {
                 Format::Diff,
                 Self::diff_source(&config, None, &launch.args, forward),
             ),
+            (View::Grep, _) => ("grep", Format::Grep, paths::grep_source(&launch.args)),
+            (View::Blame, _) => (
+                "blame",
+                Format::Blame,
+                paths::blame_source(&config, &launch.args),
+            ),
             _ => {
                 return Err(io::Error::other(
                     "view is not available in this migration stage",
@@ -517,6 +553,7 @@ impl Browser {
         };
         let focus = usize::from(format == Format::Diff);
         let mut pane = PaneState::new(label, format, source);
+        pane.paths = paths::View::initial(format, &launch.args);
         pane.configure_history(&config, &history_args);
         pane.initial_history = format == Format::History;
         pane.pending_line = launch.initial_line;
@@ -527,6 +564,7 @@ impl Browser {
             zoom: false,
             linked_oid: None,
             previous_detail: None,
+            path_history: Vec::new(),
             context,
             events,
             sender,
@@ -542,6 +580,7 @@ impl Browser {
             external: None,
             history_args,
         };
+        app.setup_path_view(&mut pane, &app.launch_args);
         match &pane.source {
             Source::Input => {
                 pane.input = Some(File::from(io::stdin().as_fd().try_clone_to_owned()?))
@@ -606,25 +645,43 @@ impl Browser {
             changed = true;
         }
         // Bound each pass so a full producer queue cannot starve keyboard input.
-        for event in (0..8).map_while(|_| self.events.try_recv().ok()) {
-            let Some(pane) = self.panes.iter_mut().flatten().find(|pane| {
-                pane.command
-                    .as_ref()
+        for _ in 0..8 {
+            let Ok(event) = self.events.try_recv() else {
+                break;
+            };
+            let Some(index) = self.panes.iter().position(|pane| {
+                pane.as_ref()
+                    .and_then(|pane| pane.command.as_ref())
                     .is_some_and(|(id, _)| *id == event.request_id)
             }) else {
                 continue;
             };
+            let pane = self.panes[index].as_mut().unwrap();
             match event.kind {
-                ReadEventKind::Batch(bytes) => pane.batch(&bytes),
+                ReadEventKind::Batch(bytes) => {
+                    if !pane.tree_notes_batch(&bytes) {
+                        pane.batch(&bytes);
+                    }
+                }
                 ReadEventKind::Finished(output) => {
                     pane.finish();
-                    if !output.status.success() && pane.format == Format::Blob {
+                    if pane.format == Format::Grep && output.status.code() == Some(1) {
+                        pane.status = Some("No matches found".into());
+                    } else if !output.status.success()
+                        && (pane.format == Format::Blob || pane.paths.is_some())
+                    {
                         pane.status = Some(output.to_string());
                     } else if !output.status.success() {
                         return Err(io::Error::other(output));
                     }
                     if std::mem::take(&mut pane.initial_history) && pane.rows.is_empty() {
                         return Err(io::Error::other("No revisions match the given arguments."));
+                    }
+                    if output.status.success()
+                        && let Some(command) = pane.tree_notes_command(&self.context, &self.config)
+                    {
+                        let load = self.start(command)?;
+                        self.panes[index].as_mut().unwrap().command = Some(load);
                     }
                 }
                 ReadEventKind::Error(error) => return Err(error),
@@ -635,6 +692,7 @@ impl Browser {
             && self.panes[1]
                 .as_ref()
                 .is_some_and(|pane| pane.format == Format::Diff)
+            && self.linked_oid.is_some()
             && let Some(main) = &self.panes[0]
             && main.pending_oid.is_none()
             && let Some(oid) = main.selected_oid()
@@ -687,6 +745,7 @@ impl Browser {
         let command = self.context.command(&args, false);
         let mut pane = PaneState::new("blob", Format::Blob, Source::Git { args, stdin: false });
         pane.blob_path = path.map(std::ffi::OsStr::to_os_string);
+        pane.blob_origin = pane.blob_path.clone().map(|path| (Some(oid.into()), path));
         pane.pending_line = Some(line);
         pane.command = Some(self.start(command)?);
         if self.panes[1]
@@ -772,7 +831,7 @@ impl Browser {
                 unreachable!()
             };
             let command = self.context.command(args, false);
-            pane.pending_oid = if pane.format == Format::Log {
+            pane.pending_oid = if pane.format == Format::Log || pane.paths.is_some() {
                 None
             } else {
                 pane.selected_oid().map(str::to_owned)
@@ -791,6 +850,7 @@ impl Browser {
             pane.segment = 0;
             pane.top_segment = 0;
             pane.rows.clear();
+            pane.clear_tree_notes();
             pane.partial.clear();
             pane.patch = Patch::default();
             pane.status = None;
@@ -829,7 +889,8 @@ impl Browser {
     }
 
     pub(super) fn closes_session(&self) -> bool {
-        self.focus == 0 || (self.panes[0].is_none() && self.previous_detail.is_none())
+        (self.focus == 0 || (self.panes[0].is_none() && self.previous_detail.is_none()))
+            && self.path_history.is_empty()
     }
 
     pub(super) fn key(&mut self, key: KeyCode, area: Rect) -> io::Result<bool> {
@@ -841,6 +902,9 @@ impl Browser {
             }
             KeyCode::Char('O') if self.panes.iter().all(Option::is_some) => self.zoom = !self.zoom,
             KeyCode::Enter => {
+                if self.enter_path()? {
+                    return Ok(true);
+                }
                 let pane = self.panes[self.focus].as_mut().unwrap();
                 if let Some(row) = pane.patch.jump(pane.position) {
                     pane.position = row;
@@ -854,6 +918,7 @@ impl Browser {
             }
             KeyCode::Char('l') => self.switch_history_view(Format::Log)?,
             KeyCode::Char('m') => self.switch_history_view(Format::History)?,
+            KeyCode::Esc | KeyCode::Char('q') if self.focus == 0 && self.restore_path_layout() => {}
             KeyCode::Esc | KeyCode::Char('q') if self.previous_detail.is_some() => {
                 self.panes[1] = self.previous_detail.take();
                 self.focus = 1;
@@ -931,6 +996,7 @@ impl Browser {
                 } else if pane.position != next {
                     pane.position = next;
                     if self.focus == 0
+                        && self.linked_oid.is_some()
                         && self.panes[1]
                             .as_ref()
                             .is_some_and(|pane| pane.format == Format::Diff)
@@ -952,7 +1018,7 @@ impl Browser {
         }
         let vertical = match self.config.value(b"vertical-split") {
             Some(b"vertical") => true,
-            Some(b"horizontal") => false,
+            Some(b"horizontal" | b"no") => false,
             _ => {
                 area.width > 160
                     || u32::from(area.width) > 4 * u32::from(area.height.saturating_sub(1))

@@ -89,13 +89,19 @@ impl Browser {
                     match key.code {
                         KeyCode::Enter => {
                             self.report(None);
+                            if let Some(pattern) = input.strip_prefix(b"grep: ") {
+                                self.open_grep(words(pattern, false)?)?;
+                                return Ok(false);
+                            }
                             return self.command_line(&input, area);
                         }
                         KeyCode::Esc => {
                             self.report(None);
                             return Ok(false);
                         }
-                        KeyCode::Backspace if input.len() > 1 => {
+                        KeyCode::Backspace
+                            if input.len() > if input.starts_with(b"grep: ") { 6 } else { 1 } =>
+                        {
                             while input.pop().is_some_and(|b| b & 0xc0 == 0x80) {}
                         }
                         KeyCode::Char(ch)
@@ -160,16 +166,29 @@ impl Browser {
         };
         let name = first.as_slice();
         let key = match name {
+            b"view-tree" | b"view-blame" | b"view-grep" | b"parent" | b"back" => {
+                if let Some(quit) = self.path_request(name, &args[1..])? {
+                    return Ok(quit);
+                }
+                if name != b"back" {
+                    return Ok(false);
+                }
+                KeyCode::Char('q')
+            }
             b"quit" => return Ok(true),
             b"view-close" if self.closes_session() => return Ok(true),
             b"view-close-no-quit" if self.closes_session() => return Ok(false),
             b"view-main" => KeyCode::Char('m'),
             b"view-log" => KeyCode::Char('l'),
-            b"view-close" | b"view-close-no-quit" | b"back" => KeyCode::Char('q'),
+            b"view-close" | b"view-close-no-quit" => KeyCode::Char('q'),
             b"view-next" => KeyCode::Tab,
             b"maximize" => KeyCode::Char('O'),
             b"enter" => KeyCode::Enter,
             b"view-diff" => {
+                if self.panes[self.focus].as_ref().unwrap().format == Format::Blame {
+                    self.enter_path()?;
+                    return Ok(false);
+                }
                 if self.focus == 0 {
                     self.open_diff(true)?;
                 } else if self.panes[self.focus].as_ref().unwrap().format != Format::Diff
@@ -189,12 +208,15 @@ impl Browser {
             }
             b"view-blob" => {
                 if self.panes[self.focus].as_ref().unwrap().format != Format::Blob {
-                    self.selected_blob()?;
+                    if !self.selected_path_blob()? {
+                        self.selected_blob()?;
+                    }
                 }
                 return Ok(false);
             }
             b"refresh" => KeyCode::Char('R'),
             b"stop-loading" => KeyCode::Char('z'),
+            b"next" | b"previous" if self.step_path_parent(name == b"next")? => return Ok(false),
             b"next" | b"previous"
                 if self.focus == 1
                     && self.linked_oid.is_some()
@@ -355,6 +377,9 @@ impl Browser {
             }
             _ => {
                 if let Ok(line) = std::str::from_utf8(name).unwrap_or("").parse::<usize>() {
+                    if let Some(pane) = &mut self.panes[self.focus] {
+                        pane.center_selection = pane.paths.is_some();
+                    }
                     self.select(line.saturating_sub(1))?;
                 }
                 return Ok(false);
@@ -399,6 +424,7 @@ impl Browser {
         pane.position = next.min(pane.rows.len().saturating_sub(1));
         pane.segment = 0;
         if self.focus == 0
+            && self.linked_oid.is_some()
             && self.panes[1]
                 .as_ref()
                 .is_some_and(|pane| pane.format == Format::Diff)
@@ -523,6 +549,7 @@ impl Browser {
         };
         let pane = self.panes[self.focus].as_ref().unwrap();
         let origin = pane.patch.origin(pane.position);
+        let selected_path = self.selected_path();
         let oid = pane
             .selected_oid()
             .or_else(|| pane.patch.commit_at(pane.position))
@@ -624,18 +651,27 @@ impl Browser {
                     }
                     b"lineno" => origin
                         .as_ref()
-                        .map_or(pane.position + 1, |(_, _, line)| line + 1)
+                        .map(|(_, _, line)| line + 1)
+                        .or_else(|| selected_path.map(|(_, line)| line + 1))
+                        .unwrap_or(pane.position + 1)
                         .to_string()
                         .into(),
                     b"file" => origin
                         .as_ref()
                         .map(|(_, path, _)| (*path).clone())
+                        .or_else(|| selected_path.map(|(path, _)| path.to_owned()))
                         .or_else(|| pane.blob_path.clone())
                         .unwrap_or_default(),
                     b"text" => pane
                         .rows
                         .get(pane.position)
-                        .map_or("", |row| &row.text)
+                        .map_or("", |row| {
+                            if pane.paths.is_some() {
+                                row.text.rsplit('\0').next().unwrap_or("")
+                            } else {
+                                &row.text
+                            }
+                        })
                         .into(),
                     b"directory" => ".".into(),
                     b"remote" => {
@@ -725,8 +761,8 @@ impl Browser {
             out,
             "Ref: {}",
             pane.reference()
-                .or(self.linked_oid.as_deref())
-                .unwrap_or("")
+                .or_else(|| self.linked_oid.as_deref().map(Into::into))
+                .unwrap_or_default()
         )?;
         writeln!(
             out,
@@ -795,13 +831,13 @@ impl Browser {
                     .flatten()
                     .map(|path| format!("Changes to '{}'", path.to_string_lossy()));
                 let reference = if let Some(changes) = &changes {
-                    changes.as_str()
+                    changes.as_str().into()
                 } else if pane.label == "pager" {
-                    self.command_title.as_deref().unwrap_or("")
+                    self.command_title.as_deref().unwrap_or("").into()
                 } else {
                     pane.reference()
-                        .or(self.linked_oid.as_deref())
-                        .unwrap_or("")
+                        .or_else(|| self.linked_oid.as_deref().map(Into::into))
+                        .unwrap_or_default()
                 };
                 let label = if pane.label == "main" {
                     "commit"
@@ -830,7 +866,13 @@ impl Browser {
                 } else {
                     (pane.top, pane.position, pane.rows.len())
                 };
-                if total > 0 {
+                if pane.format == Format::Tree {
+                    if let Some((file, files)) =
+                        pane.tree_title_positions().filter(|(file, _)| *file > 0)
+                    {
+                        title.push_str(&format!(" - file {file} of {files}"));
+                    }
+                } else if total > 0 {
                     title.push_str(&format!(" - {label} {} of {total}", position + 1));
                 }
                 let percent = (top + height).min(total) * 100 / total.max(1);

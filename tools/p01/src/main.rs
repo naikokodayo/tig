@@ -330,6 +330,47 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         _ => "",
     };
     let (args, input, anchor, action): (&[&str], Option<Vec<u8>>, &str, _) = match scenario {
+        "r03-tree" => (
+            &[],
+            None,
+            "Initial",
+            Some((Action::Key(b't'), "", "Directory path /")),
+        ),
+        "r03-blame-parent" => (
+            &["blame", "+36", "project/Build.scala"],
+            None,
+            "clean in deltablue",
+            Some((Action::Key(b','), "", "line 40 of 63")),
+        ),
+        "r03-grep-ref" => (
+            &[
+                "grep",
+                "sudoku",
+                "d92a308941e6ccb79cb02f96417cab7b67b998c2",
+                "+2",
+            ],
+            None,
+            "clean in sudoku",
+            Some((Action::Key(b'\r'), "", "line 43 of 69")),
+        ),
+        "r03-grep-worktree" => (
+            &["grep", "OK", "+2"],
+            None,
+            "-foo/-bar",
+            Some((Action::Key(b'\r'), "", "line 1 of 1")),
+        ),
+        "r03-hunk" => (
+            &["show", "+20", "a1dcf1a"],
+            None,
+            "git a/common/src/",
+            Some((Action::Key(b'b'), "asInstanceOf", "[blame")),
+        ),
+        "r03-submodule" => (
+            &[],
+            None,
+            "WIP: Upgrade to",
+            Some((Action::Key(b't'), "", "Directory path /common/src/")),
+        ),
         "small" => (
             &[],
             None,
@@ -543,7 +584,35 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         None
     };
     let mut steps = true;
-    if matches!(scenario, "split" | "large-split") && response.is_some() {
+    if scenario == "r03-tree" && response.is_some() {
+        for (index, (keys, expected)) in [
+            (b"\r".as_slice(), "Directory path /-- foo bar/"),
+            (b",", "-foo"),
+            (b"j\r", "Directory path /-foo/"),
+            (b"j\r", "OK"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            session.master.write_all(keys)?;
+            steps &= session.anchor(Instant::now(), expected)?.is_some();
+            fs::write(
+                evidence.join(format!("tree-{index}.screen")),
+                session.screen.screen().contents(),
+            )?;
+        }
+    } else if scenario == "r03-hunk" && response.is_some() {
+        steps &= session.anchor(Instant::now(), "34d6868")?.is_some();
+    } else if scenario == "r03-submodule" && response.is_some() {
+        for expected in ["Directory path /common/", "Directory path /"] {
+            session.master.write_all(b",")?;
+            steps &= session
+                .wait_for(Instant::now(), |screen| {
+                    screen.lines().any(|row| row.trim_end() == expected)
+                })?
+                .is_some();
+        }
+    } else if matches!(scenario, "split" | "large-split") && response.is_some() {
         let (end, history_tail) = if scenario == "split" {
             ("+p01-line-4096", "1146f170cf14d2022")
         } else {

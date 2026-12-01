@@ -181,7 +181,6 @@ impl Patch {
         Some(commit.files.get(index)?.start)
     }
 
-    // shortcut: resolve a hunk against the patch sides, follow blame provenance when R03 is available.
     pub(super) fn origin(&self, row: usize) -> Option<(String, &OsString, usize)> {
         let commit = self.at(row)?;
         let mut oid = commit.oid.clone()?;
@@ -251,7 +250,7 @@ fn same_path_header(header: &[u8]) -> Option<OsString> {
     (old == new).then_some(new)
 }
 
-fn pathname(path: &[u8], prefix: &[u8]) -> Option<OsString> {
+pub(super) fn pathname(path: &[u8], prefix: &[u8]) -> Option<OsString> {
     if path == b"/dev/null" {
         return None;
     }
