@@ -35,3 +35,11 @@ Apple M1 Pro、macOS 26.6（25G5057c）、Apple Git 2.50.1、Rust 1.97.0。锁�
 W01 的真实 PTY 通过整文件暂存和取消暂存、部分 hunk 暂存、完整 hunk 暂存和丢弃、单行反向应用及取消丢弃。夹具覆盖二进制、仅 mode 变化、重命名和无末尾换行文本。既有索引锁及两类过期资料均被拒绝，索引 stages 和工作区哈希保持一致。进程以 0 退出，termios 恢复，PTY 会话回收。证据位于 `/private/tmp/tig-w01.QOLX6SBw/fixture-17/pty`。另复跑三个 R05 只读 PTY，其索引和工作区前后快照逐字节一致。
 
 17 项冻结脚本中 C 通过 105 条原断言，Rust 通过 78 条、失败 12 条、未到达 15 条。`stage/gh-410-test`、`stage/split-chunk-test` 和 `stage/update-part-test` 的 10 条原断言均通过。其余差异仍涉及 C 专用 Git 追踪、文件名分栏显示、editor、以及主视图未提交变化和 stage 导航，保留给 K02。配对日志为 `/private/tmp/tig-w01.QOLX6SBw/pair-c.log` 和 `/private/tmp/tig-w01.QOLX6SBw/pair-rust-exact.log`。
+
+## 与生产候选合并
+
+在 W01 `3a3402029639b0144dd60c5a9b2097af6fae72c9` 合入生产 `d3d96c4c048bda23c976b1a117c6d11fa4b6afae`。保留 R02 的 diff 刷新锚点，按路径原字节和新侧行定位。W01 stage 刷新从状态入口重读原始补丁，清除拆分缓存，写入继续按状态版本和原补丁校验。R03 的 NUL 路径批次和 W01 的原始补丁批次各自走原入口。P01 保留 R03、R04、R05、W01 场景和各自的 Git 环境，外部命令退出后的状态和引用刷新继续共用原入口。
+
+同机 arm64 锁定离线构建通过，生产单测 23/23，PTY 驱动单测 3/3。统一候选 SHA-256 为 `afca12f55a11911843f20ab22beb52e32cbeb25b903dbdfa85f0e232fc1d6316`。两组独立 `--w01`、三组 R05 只读、R04 的九组及 `r04-cross`、C03 smoke 均通过。R05 与交叉场景的前后快照逐字节一致。
+
+另在新建的单文件仓库中分别创建 linked worktree 和 split-index。把 `file.txt` 工作区内容改为与暂存版本不同，用 `TIG_SCRIPT` 依次运行 `:5`、`:status-update`、`:quit`，核对 index blob 等于工作区内容，再用 `:3`、`:status-update`、`:quit` 取消暂存。两个夹具的 index stage 记录恢复到初始值，工作区 blob 哈希一致。linked worktree 的主索引 SHA-256 一致，split-index 在写入后仍返回 shared index 路径。原始记录保存在工作区的 `target/w01-merge`。

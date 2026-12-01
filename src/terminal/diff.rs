@@ -61,6 +61,7 @@ struct File {
     new: Option<OsString>,
     lines: Vec<(usize, bool, usize)>,
     hunk: Option<[(usize, usize); 2]>,
+    hunks: Vec<(usize, usize)>,
 }
 
 impl Patch {
@@ -89,10 +90,14 @@ impl Patch {
                 new: path,
                 lines: Vec::new(),
                 hunk: None,
+                hunks: Vec::new(),
             });
         } else if let Some(file) = patch.files.last_mut() {
             if let Some(range) = line.strip_prefix(b"@@ ") {
                 file.hunk = hunk(range);
+                if let Some([_, (line, _)]) = file.hunk {
+                    file.hunks.push((row, line));
+                }
             } else if let Some(ranges) = &mut file.hunk {
                 let sides = match line.first() {
                     Some(b'-') => [true, false],
@@ -149,26 +154,65 @@ impl Patch {
         file.new.as_deref().or(file.old.as_deref())
     }
 
-    pub(super) fn find_line(
+    pub(super) fn reload_anchor(
         &self,
-        revision: &str,
-        path: &std::ffi::OsStr,
-        line: usize,
-    ) -> Option<usize> {
-        let (revision, old) = revision
-            .strip_suffix('^')
-            .map_or((revision, false), |oid| (oid, true));
-        let commit = self
-            .commits
+        row: usize,
+        deleted: impl Fn(usize) -> bool,
+    ) -> Option<(OsString, usize)> {
+        let commit = self.at(row)?;
+        let file = commit.files.iter().rev().find(|file| file.start <= row)?;
+        let &(header, line) = file
+            .hunks
             .iter()
-            .find(|commit| commit.oid.as_deref() == Some(revision))?;
-        let file = commit.files.iter().find(|file| {
-            let candidate = if old { &file.old } else { &file.new };
-            candidate.as_deref() == Some(path)
-        })?;
-        file.lines.iter().find_map(|&(row, side, number)| {
-            (side == old && number == line.saturating_add(1)).then_some(row)
-        })
+            .rev()
+            .find(|&&(header, _)| header <= row)?;
+        let distance = (header + 1..row).filter(|&row| !deleted(row)).count();
+        Some((file.new.clone()?, line.saturating_add(distance)))
+    }
+
+    pub(super) fn restore_row(
+        &self,
+        path: &std::ffi::OsStr,
+        target: usize,
+        total: usize,
+        deleted: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let (commit_index, commit, index, file) =
+            self.commits
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(commit_index, commit)| {
+                    commit
+                        .files
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(_, file)| file.new.as_deref() == Some(path))
+                        .map(|(index, file)| (commit_index, commit, index, file))
+                })?;
+        let end = commit
+            .files
+            .get(index + 1)
+            .map(|next| next.start)
+            .or_else(|| self.commits.get(commit_index + 1).map(|next| next.start))
+            .unwrap_or(total);
+        for (i, &(header, mut line)) in file.hunks.iter().enumerate() {
+            let end = file.hunks.get(i + 1).map_or(end, |next| next.0);
+            for row in header + 1..end {
+                if line == target {
+                    return Some(row);
+                }
+                if !deleted(row) {
+                    line = line.saturating_add(1);
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn is_deleted(text: &str) -> bool {
+        text.starts_with('-')
     }
 
     pub(super) fn commit_at(&self, row: usize) -> Option<&str> {
@@ -181,10 +225,17 @@ impl Patch {
         Some(commit.files.get(index)?.start)
     }
 
-    // shortcut: resolve a hunk against the patch sides, follow blame provenance when R03 is available.
     pub(super) fn origin(&self, row: usize) -> Option<(String, &OsString, usize)> {
+        let mut oid = self.at(row)?.oid.clone()?;
+        let (path, old, line) = self.line_location(row)?;
+        if old {
+            oid.push('^');
+        }
+        Some((oid, path, line))
+    }
+
+    pub(super) fn line_location(&self, row: usize) -> Option<(&OsString, bool, usize)> {
         let commit = self.at(row)?;
-        let mut oid = commit.oid.clone()?;
         let (file, old, number) = if let Ok(index) = commit.stat.binary_search(&row) {
             (commit.files.get(index)?, false, 1)
         } else {
@@ -202,12 +253,11 @@ impl Patch {
             (file, old, number)
         };
         let path = if old {
-            oid.push('^');
             file.old.as_ref()
         } else {
             file.new.as_ref()
         }?;
-        Some((oid, path, number.saturating_sub(1)))
+        Some((path, old, number.saturating_sub(1)))
     }
 }
 
@@ -251,7 +301,7 @@ fn same_path_header(header: &[u8]) -> Option<OsString> {
     (old == new).then_some(new)
 }
 
-fn pathname(path: &[u8], prefix: &[u8]) -> Option<OsString> {
+pub(super) fn pathname(path: &[u8], prefix: &[u8]) -> Option<OsString> {
     if path == b"/dev/null" {
         return None;
     }
@@ -311,7 +361,14 @@ mod tests {
         assert!(oid.ends_with('^'));
         assert_eq!((path.as_bytes(), line), (&b"x\xff"[..], 1));
         assert_eq!(patch.origin(10).unwrap().2, 6);
-        assert_eq!(patch.find_line(&oid, path, line), Some(7));
+        let lines: Vec<_> = input.split(|&b| b == b'\n').collect();
+        let deleted = |row: usize| lines[row].starts_with(b"-");
+        let (path, line) = patch.reload_anchor(8, deleted).unwrap();
+        assert_eq!(line, 5);
+        assert_eq!(
+            patch.restore_row(&path, line, lines.len(), deleted),
+            Some(7)
+        );
         assert!(patch.origin(11).is_none());
     }
 }

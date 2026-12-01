@@ -1,0 +1,35 @@
+# K01 · 字符、颜色与终端兼容
+
+生产基线为 `115c728d7667d8e5d5585ae7d06a3a79631d309b`，对照 C 源码为 `d0e095978f15f90f273cb3dc7c496d65d290afe6`。在 Apple Silicon macOS 26.6（25G5057c）上使用 Rust 1.97.0 和锁定的 NSH 0.7.2。C 产物 SHA-256 为 `46f25fa9c9b04055675258889c5e200aa76c5720fbbe812b31286e33413d3968`，Rust 验收产物为 `0a55d799b9d685d43f02aa1937e24939a09a7315342cb7c5058981e04bce6694`。
+
+Rust 的折行、屏幕导出裁剪和分栏留白按 NSH 使用的字素簇宽度计算。折行保留完整字素簇，续行标记有余量时才显示。tab 以显示单元对齐，正文中的控制字符转换为空格。终端宿主从 macOS terminfo 获取色数，传给 NSH，按该色数限制 Tig 主题色对。命名色使用 Tig 对应的 ANSI 0–7 号色。超出调色板的色对回退到终端默认色，非空 `NO_COLOR` 禁用颜色。Git 补丁路径仍通过字节解码产生 `OsString`，显示转换只用于文本。
+
+## 配对 PTY
+
+```sh
+export RUSTC="$(rustup which --toolchain 1.97.0 rustc)"
+export CARGO_TARGET_DIR=/tmp/tig-k01-target
+rustup run 1.97.0 cargo test --locked
+rustup run 1.97.0 cargo build --locked
+CARGO_TARGET_DIR=/tmp/tig-k01-driver rustup run 1.97.0 cargo build --locked \
+  --manifest-path tools/p01/Cargo.toml
+/tmp/tig-k01-driver/debug/tig-pty-baseline --k01 \
+  /tmp/tig-k02-arm64-evidence/c/src/tig /tmp/tig-k01-target/debug/tig \
+  /tmp/tig-k01-pty-new
+```
+
+- 两侧各运行 4 个真实 PTY 会话，覆盖 24 列、8 列、8 色、256 色和 `NO_COLOR`。退出码均为 0，termios 均恢复，监督进程均回收。窄窗用连续的 `j` 到末行，Rust 以 196 号色标记选中行，终端光标保持隐藏。
+- 两侧在 256 色终端显示配置的 196 号色，`NO_COLOR=1` 时前景均为终端默认色。在 8 色终端给出 196 时，C 实测前景为 0，Rust 使用终端默认色。
+- `界é🚑` 同时覆盖宽字、组合字与单个 emoji。后接 tab 时，C 的字节展开产生 6 个空格，Rust 的显示单元展开产生 3 个空格。两侧发送完整的 `👩‍💻` UTF-8 序列。驱动的 vt100 0.15 解码器会按组成字符估算 ZWJ 宽度，Rust 的该行以原始 PTY 字节验证。
+- 普通管道中的 ESC 与 BEL 在两侧都渲染为空格，后续行仍可见。C 另用合成外部高亮器给既有大补丁的首个新增行注入 SGR 7/27，实测消耗这些标记并输出配置的粗体。Rust 该行保持普通正文，外部高亮器接入仍有差异。
+- 复用 R02 原字节路径夹具，复制到独立目录。对树中 `62 79 74 65 ff 00` 的路径输入引用该对象的补丁，Rust 从第 18 行用 `f` 打开 blob，在真实 PTY 显示 `[blob*] line 3 of 5` 与第三行 `r02-byte-anchor`。进程退出 0 且恢复 termios。夹具与动作参见 [R02](r02-pager.md)。
+
+## 冻结脚本
+
+分别在独立冻结 C 源树内通过 `/usr/bin/script -q /dev/null /usr/bin/make -k V=1 CC=/usr/bin/clang` 运行。沿用 [K02 驱动与日志约定](k02-replay.md)，加上 `K02_TEST_SHELL=1`、`TEST_OPTS=verbose` 和 `TEST_SHELL=/tmp/tig-r02.E31eP8/k02`。Rust 侧加 `SYSTEM_TIG=1`，并通过隔离 PATH 提供上面的 Rust 二进制。
+
+- `test/main/emoji-test`、`test/tigrc/tab-size-test`、`test/diff/wrap-lines-test` 两侧分别通过 6、8、1 条原断言。
+- `test/diff/diff-highlight-test` 的 C 侧 6 条通过。Rust 通过 3 条 stderr 断言，3 条屏幕断言仍失败，分别涉及外部程序替换正文、自定义过滤器输出和错误配置后的屏幕。两侧根据原脚本规则跳过 `test/diff/diff-highlight-color-test`，环境缺少 Git contrib 的外部高亮器。
+- 合计 C 通过 21 条断言。Rust 通过 18 条，失败 3 条。冻结脚本和原断言均保留。K02 的全量配对验收仍待集成复跑。
+
+应用单测 18 条、驱动单测 8 条及 C03 PTY 冒烟复验均通过。配对 PTY 与 C03 证据位于 `/tmp/tig-k01-final.cUvUAU`。冻结脚本日志位于 `/tmp/tig-k01-replay.5NLOZI/c` 和 `/tmp/tig-k01-final-replay.Z8s8S4`。原字节路径和合成高亮实验分别位于 `/tmp/tig-k01-path.8yYvQi/final-interactive` 与 `/tmp/tig-k01-highlight.ab6roj`。

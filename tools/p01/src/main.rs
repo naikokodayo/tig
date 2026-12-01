@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 mod c03;
 #[path = "../../p03/history.rs"]
 mod history;
+mod k01;
+mod r04;
 mod resources;
 mod status;
 
@@ -331,6 +333,47 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         _ => "",
     };
     let (args, input, anchor, action): (&[&str], Option<Vec<u8>>, &str, _) = match scenario {
+        "r03-tree" => (
+            &[],
+            None,
+            "Initial",
+            Some((Action::Key(b't'), "", "Directory path /")),
+        ),
+        "r03-blame-parent" => (
+            &["blame", "+36", "project/Build.scala"],
+            None,
+            "clean in deltablue",
+            Some((Action::Key(b','), "", "line 40 of 63")),
+        ),
+        "r03-grep-ref" => (
+            &[
+                "grep",
+                "sudoku",
+                "d92a308941e6ccb79cb02f96417cab7b67b998c2",
+                "+2",
+            ],
+            None,
+            "clean in sudoku",
+            Some((Action::Key(b'\r'), "", "line 43 of 69")),
+        ),
+        "r03-grep-worktree" => (
+            &["grep", "OK", "+2"],
+            None,
+            "-foo/-bar",
+            Some((Action::Key(b'\r'), "", "line 1 of 1")),
+        ),
+        "r03-hunk" => (
+            &["show", "+20", "a1dcf1a"],
+            None,
+            "git a/common/src/",
+            Some((Action::Key(b'b'), "asInstanceOf", "[blame")),
+        ),
+        "r03-submodule" => (
+            &[],
+            None,
+            "WIP: Upgrade to",
+            Some((Action::Key(b't'), "", "Directory path /common/src/")),
+        ),
         "r05" | "r05-bytes" | "w01" => (&["status"], None, "? untracked.txt", None),
         "r05-filter" => (
             &["status", "--", "unstaged.txt"],
@@ -423,12 +466,8 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             "p02-missing-object",
             None,
         ),
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unknown scenario",
-            ))
-        }
+        _ => r04::scenario(scenario)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown scenario"))?,
     };
     let (master, slave) = pty()?;
     let before = termios(&slave)?;
@@ -471,6 +510,12 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             .env("TIGRC_SYSTEM", "")
             .env("TIGRC_USER", "")
             .env_remove("TIG_SCRIPT");
+    }
+    if scenario.starts_with("r04-") {
+        cmd.env(
+            "GIT_TRACE2_EVENT",
+            evidence.canonicalize()?.join("git.jsonl"),
+        );
     }
     let trace = evidence.canonicalize()?.join("git-processes.txt");
     if terminal_case {
@@ -559,7 +604,39 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         None
     };
     let mut steps = true;
-    if matches!(scenario, "split" | "large-split") && response.is_some() {
+    if scenario == "r03-tree" && response.is_some() {
+        for (index, (keys, expected)) in [
+            (b"\r".as_slice(), "Directory path /-- foo bar/"),
+            (b",", "-foo"),
+            (b"j\r", "Directory path /-foo/"),
+            (b"j\r", "OK"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            session.master.write_all(keys)?;
+            steps &= session.anchor(Instant::now(), expected)?.is_some();
+            fs::write(
+                evidence.join(format!("tree-{index}.screen")),
+                session.screen.screen().contents(),
+            )?;
+        }
+    } else if scenario == "r03-hunk" && response.is_some() {
+        steps &= session.anchor(Instant::now(), "34d6868")?.is_some();
+    } else if scenario == "r03-submodule" && response.is_some() {
+        for expected in ["Directory path /common/", "Directory path /"] {
+            session.master.write_all(b",")?;
+            steps &= session
+                .wait_for(Instant::now(), |screen| {
+                    screen.lines().any(|row| row.trim_end() == expected)
+                })?
+                .is_some();
+        }
+    } else if scenario == "r04-cross" {
+        steps = ready.is_some() && r04::cross(&mut session, evidence)?;
+    } else if scenario == "r04-refresh" {
+        steps = ready.is_some() && r04::refresh(&mut session, repo, evidence)?;
+    } else if matches!(scenario, "split" | "large-split") && response.is_some() {
         let (end, history_tail) = if scenario == "split" {
             ("+p01-line-4096", "1146f170cf14d2022")
         } else {
@@ -1052,6 +1129,9 @@ fn main() -> io::Result<()> {
         }
     }
     if let [option, binary, evidence] = args.as_slice() {
+        if option == "--r04" {
+            return r04::run(Path::new(binary), Path::new(evidence));
+        }
         if option == "--r05-snapshot" {
             return status::snapshot(Path::new(binary), Path::new(evidence));
         }
@@ -1088,9 +1168,19 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
     }
+    if let [option, baseline, candidate, evidence] = args.as_slice() {
+        if option == "--k01" {
+            return k01::run(
+                Path::new(baseline),
+                Path::new(candidate),
+                Path::new(evidence),
+            );
+        }
+    }
     let [binary, repo, evidence, scenario] = args.as_slice() else {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
-        eprintln!("       tig-pty-baseline --c03 BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --k01 C_BIN RUST_BIN NEW-EVIDENCE-DIR");
         std::process::exit(2);
     };
     let binary = PathBuf::from(binary).canonicalize()?;

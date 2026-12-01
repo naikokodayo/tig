@@ -368,14 +368,14 @@ fn normalize_option(name: &mut [u8]) {
 fn color(value: &[u8]) -> Option<Color> {
     Some(match value {
         b"default" => Color::Reset,
-        b"black" => Color::Black,
-        b"blue" => Color::Blue,
-        b"cyan" => Color::Cyan,
-        b"green" => Color::Green,
-        b"magenta" => Color::Magenta,
-        b"red" => Color::Red,
-        b"white" => Color::White,
-        b"yellow" => Color::Yellow,
+        b"black" => Color::Indexed(0),
+        b"blue" => Color::Indexed(4),
+        b"cyan" => Color::Indexed(6),
+        b"green" => Color::Indexed(2),
+        b"magenta" => Color::Indexed(5),
+        b"red" => Color::Indexed(1),
+        b"white" => Color::Indexed(7),
+        b"yellow" => Color::Indexed(3),
         number => Color::Indexed(
             std::str::from_utf8(number.strip_prefix(b"color").unwrap_or(number))
                 .ok()?

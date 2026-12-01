@@ -361,6 +361,7 @@ mod tests {
             Context::new(std::env::current_dir()?),
             Arc::new(|| {}),
             config,
+            Rect::new(0, 0, 100, 30),
         )?;
         browser.panes[browser.focus]
             .as_mut()

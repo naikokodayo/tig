@@ -97,13 +97,19 @@ impl Browser {
                     match key.code {
                         KeyCode::Enter => {
                             self.report(None);
+                            if let Some(pattern) = input.strip_prefix(b"grep: ") {
+                                self.open_grep(words(pattern, false)?)?;
+                                return Ok(false);
+                            }
                             return self.command_line(&input, area);
                         }
                         KeyCode::Esc => {
                             self.report(None);
                             return Ok(false);
                         }
-                        KeyCode::Backspace if input.len() > 1 => {
+                        KeyCode::Backspace
+                            if input.len() > if input.starts_with(b"grep: ") { 6 } else { 1 } =>
+                        {
                             while input.pop().is_some_and(|b| b & 0xc0 == 0x80) {}
                         }
                         KeyCode::Char(ch)
@@ -172,19 +178,55 @@ impl Browser {
         let Some(first) = args.first() else {
             return Ok(false);
         };
-        let name = first.as_slice();
+        let name = match first.as_slice() {
+            b"g" => b"view-grep",
+            name => name,
+        };
         let key = match name {
+            b"back" if self.help.is_some() => {
+                self.close_help();
+                return Ok(false);
+            }
+            b"view-tree" | b"view-blame" | b"view-grep" | b"parent" | b"back" => {
+                if matches!(name, b"view-tree" | b"view-blame" | b"view-grep")
+                    && self.help.is_some()
+                {
+                    self.close_help();
+                }
+                if let Some(quit) = self.path_request(name, &args[1..])? {
+                    return Ok(quit);
+                }
+                if name != b"back" {
+                    return Ok(false);
+                }
+                KeyCode::Char('q')
+            }
             b"quit" => return Ok(true),
             b"view-help" => {
                 self.open_help();
                 return Ok(false);
             }
-            b"view-close" | b"view-close-no-quit" | b"back" if self.help.is_some() => {
+            b"view-close" | b"view-close-no-quit" if self.help.is_some() => {
                 self.close_help();
                 return Ok(false);
             }
             b"view-close" if self.closes_session() => return Ok(true),
             b"view-close-no-quit" if self.closes_session() => return Ok(false),
+            b"view-refs" | b"view-reflog" | b"view-stash" => {
+                if self.help.is_some() {
+                    self.close_help();
+                }
+                let kind = match name {
+                    b"view-refs" => references::Kind::Refs,
+                    b"view-reflog" => references::Kind::Reflog,
+                    _ => references::Kind::Stash,
+                };
+                let args = args[1..].iter().cloned().map(OsString::from_vec).collect();
+                if let Err(error) = self.open_references(kind, args, None) {
+                    self.report(Some(error.to_string()));
+                }
+                return Ok(false);
+            }
             b"view-main" => KeyCode::Char('m'),
             b"view-log" => KeyCode::Char('l'),
             b"view-status" => {
@@ -201,13 +243,17 @@ impl Browser {
                 self.show_stage(true)?;
                 return Ok(false);
             }
-            b"view-close" | b"view-close-no-quit" | b"back" => KeyCode::Char('q'),
+            b"view-close" | b"view-close-no-quit" => KeyCode::Char('q'),
             b"view-next" => KeyCode::Tab,
             b"maximize" => KeyCode::Char('O'),
             b"enter" => KeyCode::Enter,
             b"view-diff" => {
                 if self.help.is_some() {
                     self.close_help();
+                }
+                if self.panes[self.focus].as_ref().unwrap().format == Format::Blame {
+                    self.enter_path()?;
+                    return Ok(false);
                 }
                 if self.focus == 0 {
                     self.open_diff(true)?;
@@ -231,7 +277,9 @@ impl Browser {
                     self.close_help();
                 }
                 if self.panes[self.focus].as_ref().unwrap().format != Format::Blob {
-                    self.selected_blob()?;
+                    if !self.selected_path_blob()? {
+                        self.selected_blob()?;
+                    }
                 }
                 return Ok(false);
             }
@@ -248,6 +296,7 @@ impl Browser {
             }
             b"refresh" => KeyCode::Char('R'),
             b"stop-loading" => KeyCode::Char('z'),
+            b"next" | b"previous" if self.step_path_parent(name == b"next")? => return Ok(false),
             b"next" | b"previous"
                 if self.focus == 1
                     && self.linked_oid.is_some()
@@ -422,6 +471,8 @@ impl Browser {
             }
             _ => {
                 if let Ok(line) = std::str::from_utf8(name).unwrap_or("").parse::<usize>() {
+                    self.panes[self.focus].as_mut().unwrap().center_selection =
+                        self.panes[self.focus].as_ref().unwrap().paths.is_some();
                     self.select(line.saturating_sub(1), area)?;
                 }
                 return Ok(false);
@@ -475,11 +526,15 @@ impl Browser {
             pane.pending_line = None;
         }
         pane.segment = 0;
+        if pane.label == "diff" {
+            pane.center_on_diff_selection(height);
+        }
         if pane.label == "help" && (pane.position < pane.top || pane.position >= pane.top + height)
         {
             pane.top = pane.position.saturating_sub(height / 2);
         }
         if self.focus == 0
+            && self.linked_oid.is_some()
             && self.panes[1]
                 .as_ref()
                 .is_some_and(|pane| pane.format == Format::Diff)
@@ -604,13 +659,16 @@ impl Browser {
         };
         let pane = self.panes[self.focus].as_ref().unwrap();
         let origin = pane.patch.origin(pane.position);
-        let selected = self
-            .selected_change()
-            .and_then(|selection| selection.change.as_ref());
+        let selected_file = self.file_selection();
         let oid = pane
             .selected_oid()
             .or_else(|| pane.patch.commit_at(pane.position))
             .or(self.linked_oid.as_deref())
+            .or_else(|| {
+                selected_file
+                    .as_ref()
+                    .and_then(|file| file.revision.as_deref())
+            })
             .unwrap_or("HEAD");
         let branch = git_value(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
         let cut = self
@@ -673,6 +731,9 @@ impl Browser {
                     pending = Some(String::from_utf8_lossy(label.trim_ascii_start()).into_owned());
                     return None;
                 }
+                if let Some(value) = pane.reference_variable(name) {
+                    return Some(value);
+                }
                 Some(match name {
                     b"commit" | b"ref" => oid.into(),
                     b"revargs" => OsString::from_vec(
@@ -708,18 +769,31 @@ impl Browser {
                     }
                     b"lineno" => origin
                         .as_ref()
-                        .map_or(pane.position + 1, |(_, _, line)| line + 1)
+                        .map(|(_, _, line)| line + 1)
+                        .or_else(|| {
+                            selected_file
+                                .as_ref()
+                                .and_then(|file| file.line)
+                                .map(|line| line + 1)
+                        })
+                        .unwrap_or(pane.position + 1)
                         .to_string()
                         .into(),
-                    b"file" => selected
-                        .map(|change| change.path.clone())
-                        .or_else(|| origin.as_ref().map(|(_, path, _)| (*path).clone()))
+                    b"file" => selected_file
+                        .as_ref()
+                        .map(|file| file.path.to_owned())
                         .or_else(|| pane.blob_path.clone())
                         .unwrap_or_default(),
                     b"text" => pane
                         .rows
                         .get(pane.position)
-                        .map_or("", |row| &row.text)
+                        .map_or("", |row| {
+                            if pane.paths.is_some() {
+                                row.text.rsplit('\0').next().unwrap_or("")
+                            } else {
+                                &row.text
+                            }
+                        })
                         .into(),
                     b"directory" => ".".into(),
                     b"remote" => {
@@ -730,7 +804,9 @@ impl Browser {
                             remote
                         }
                     }
-                    b"file_old" => selected
+                    b"file_old" => self
+                        .selected_change()
+                        .and_then(|selection| selection.change.as_ref())
                         .map(|change| change.old_path.as_ref().unwrap_or(&change.path).clone())
                         .unwrap_or_default(),
                     b"status" => self
@@ -817,8 +893,8 @@ impl Browser {
             out,
             "Ref: {}",
             pane.reference()
-                .or(self.linked_oid.as_deref())
-                .unwrap_or("")
+                .or_else(|| self.linked_oid.as_deref().map(Into::into))
+                .unwrap_or_default()
         )?;
         writeln!(
             out,
@@ -868,7 +944,9 @@ impl Browser {
             {
                 let height = usize::from(areas[i].height.saturating_sub(1));
                 pane.configure_display(&self.config);
-                let width = usize::from(areas[i].width);
+                let separator =
+                    u16::from(pane.label == "diff" && i == 1 && areas[1].x > areas[0].x);
+                let width = usize::from(areas[i].width.saturating_sub(separator));
                 pane.align_viewport(width, height);
                 if pane.format == Format::Raw {
                     panes[i].extend(
@@ -892,20 +970,21 @@ impl Browser {
                     .map(|path| format!("Changes to '{}'", path.to_string_lossy()));
                 let status_title = pane.status_title();
                 let reference = if let Some(title) = status_title.as_deref() {
-                    title
+                    title.into()
                 } else if let Some(changes) = &changes {
-                    changes.as_str()
+                    changes.as_str().into()
                 } else if pane.label == "pager" {
-                    self.command_title.as_deref().unwrap_or("")
+                    self.command_title.as_deref().unwrap_or("").into()
                 } else {
                     pane.reference()
-                        .or(self.linked_oid.as_deref())
-                        .unwrap_or("")
+                        .or_else(|| self.linked_oid.as_deref().map(Into::into))
+                        .unwrap_or_default()
                 };
-                let label = if pane.label == "main" {
-                    "commit"
-                } else {
-                    "line"
+                let label = match pane.label {
+                    "main" => "commit",
+                    "refs" | "reflog" => "reference",
+                    "stash" => "stash",
+                    _ => "line",
                 };
                 let mut title = format!("[{}]", pane.label);
                 if !reference.is_empty() {
@@ -929,48 +1008,42 @@ impl Browser {
                 } else {
                     (pane.top, pane.position, pane.rows.len())
                 };
-                if total > 0 && pane.status_data.is_none() {
+                if pane.format == Format::Tree {
+                    if let Some((file, files)) =
+                        pane.tree_title_positions().filter(|(file, _)| *file > 0)
+                    {
+                        title.push_str(&format!(" - file {file} of {files}"));
+                    }
+                } else if pane.label == "refs" && position != 0 {
+                    title.push_str(&format!(" - {label} {position} of {}", total - 1));
+                } else if total > 0 && pane.label != "refs" && pane.status_data.is_none() {
                     title.push_str(&format!(" - {label} {} of {total}", position + 1));
                 }
                 let percent = (top + height).min(total) * 100 / total.max(1);
                 let percent = format!(" {percent}%");
-                let width = usize::from(areas[i].width).saturating_sub(percent.len());
-                let title = title.chars().take(width).collect::<String>();
-                panes[i].push(format!("{title:<width$}{percent}"));
+                let width = width.saturating_sub(percent.len());
+                let title = clean(&title, self.config.tab_size());
+                let title = cells::truncate(&title, width);
+                let padding = width - cells::width(title);
+                panes[i].push(format!("{title}{:padding$}{percent}", ""));
             }
         }
-        let is_history = |index: usize| {
-            self.panes[index]
-                .as_ref()
-                .is_some_and(|pane| pane.history.is_some())
-        };
-        let truncate = |index: usize, line: &str, width: u16| {
-            if is_history(index) {
-                super::history::truncate(line, usize::from(width))
-            } else {
-                line.chars().take(usize::from(width)).collect::<String>()
-            }
-        };
         if areas[1].x > areas[0].x {
             for (left, right) in panes[0].iter().zip(&panes[1]) {
-                let left = truncate(0, left, areas[0].width);
-                let width = if is_history(0) {
-                    ratatui::text::Span::raw(left.as_str()).width()
-                } else {
-                    left.chars().count()
-                };
-                let padding = usize::from(areas[0].width).saturating_sub(width);
+                let left = cells::truncate(left, usize::from(areas[0].width));
+                let padding = usize::from(areas[0].width) - cells::width(left);
                 writeln!(
                     out,
                     "{left}{:padding$}|{}",
                     "",
-                    truncate(1, right, areas[1].width.saturating_sub(1)).trim_end()
+                    cells::truncate(right, usize::from(areas[1].width.saturating_sub(1)))
+                        .trim_end()
                 )?;
             }
         } else {
             for (index, (pane, area)) in panes.iter().zip(areas).enumerate() {
                 for line in pane {
-                    let line = truncate(index, line, area.width);
+                    let line = cells::truncate(line, usize::from(area.width));
                     let trimmed = line.trim_end();
                     let text = if trimmed.is_empty()
                         && self.panes[index]

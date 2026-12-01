@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod blob;
 mod browser;
+mod cells;
 mod diff;
 mod history;
 mod pager;
@@ -13,7 +14,7 @@ use self::{
     view::Pane,
 };
 use crate::{cli::Launch, config::Config, git::Context};
-use nsh_platform_tui::{AppOptions, AppView, Root};
+use nsh_platform_tui::{AppOptions, AppView, ColorDepth, Root};
 use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
@@ -167,7 +168,25 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
         })
     };
     let context_path = context.cwd.clone();
-    let mut app = Browser::new(launch, context, wake, config)?;
+    let colors = if display { cells::color_count(fd) } else { 0 };
+    let mut screen = Screen {
+        terminal: Terminal::new(CrosstermBackend::new(tty))?,
+        fd,
+        saved: None,
+        display,
+    };
+    let size_for = |screen: &Screen| -> io::Result<ratatui::layout::Size> {
+        let mut size = screen.terminal.size()?;
+        if !display {
+            size.width = screen_dimension("COLUMNS", size.width, 80);
+            size.height = screen_dimension("LINES", size.height, 24);
+        }
+        Ok(size)
+    };
+    let mut size = size_for(&screen)?;
+    let viewport =
+        |size: ratatui::layout::Size| ratatui::layout::Rect::new(0, 0, size.width, size.height);
+    let mut app = Browser::new(launch, context, wake, config, viewport(size))?;
 
     // Crossterm reads keyboard events from the controlling terminal.
     let input = OpenOptions::new()
@@ -180,10 +199,20 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
     }
     drop(input);
     let error = Rc::new(RefCell::new(None));
-    let mut views = [
-        AppView::new(AppOptions::default()),
-        AppView::new(AppOptions::default()),
-    ];
+    let mut views = std::array::from_fn(|_| {
+        let mut options = AppOptions::default();
+        options.capabilities.colors = match colors {
+            0 => ColorDepth::Monochrome,
+            1..=16 => ColorDepth::Ansi16,
+            _ if std::env::var_os("COLORTERM")
+                .is_some_and(|value| value == "truecolor" || value == "24bit") =>
+            {
+                ColorDepth::TrueColor
+            }
+            _ => ColorDepth::Ansi256,
+        };
+        AppView::new(options)
+    });
     for view in &mut views {
         let writer = Arc::clone(&writer);
         view.set_wake_callback(Some(Arc::new(move || {
@@ -194,24 +223,8 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
         view.load(Root::of::<Pane>())?;
     }
 
-    let mut screen = Screen {
-        terminal: Terminal::new(CrosstermBackend::new(tty))?,
-        fd,
-        saved: None,
-        display,
-    };
     screen.enter()?;
-    let size_for = |screen: &Screen| -> io::Result<ratatui::layout::Size> {
-        let mut size = screen.terminal.size()?;
-        if !display {
-            size.width = screen_dimension("COLUMNS", size.width, 80);
-            size.height = screen_dimension("LINES", size.height, 24);
-        }
-        Ok(size)
-    };
-    let mut size = size_for(&screen)?;
-    let viewport =
-        |size: ratatui::layout::Size| ratatui::layout::Rect::new(0, 0, size.width, size.height);
+    size = size_for(&screen)?;
     app.update(&mut views, viewport(size))?;
     let mut dirty = !app.loading();
     let mut frame_due = None;
@@ -289,6 +302,12 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
                 return screen.leave();
             }
             app.refresh_status_after_command()?;
+            let result = result.and_then(|message| {
+                if message.is_none() && !external.echo {
+                    app.refresh_references_after_command()?;
+                }
+                Ok(message)
+            });
             app.report(result.unwrap_or_else(|error| Some(error.to_string())));
             app.update(&mut views, viewport(size))?;
             dirty = true;
@@ -338,7 +357,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
             if display {
                 screen
                     .terminal
-                    .draw(|frame| app.render(&mut views, frame))?;
+                    .draw(|frame| app.render(&mut views, frame, colors))?;
             }
             if let Some(message) = error.borrow_mut().take() {
                 return Err(io::Error::other(message));
