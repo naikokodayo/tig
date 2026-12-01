@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
+mod resources;
+
 const ROWS: u16 = 24;
 const COLS: u16 = 100;
 const RESIZED_ROWS: u16 = 40;
@@ -84,6 +86,9 @@ struct Session {
     screen: vt100::Parser,
     transcript: Vec<u8>,
     limit: Duration,
+    observed_exit: Option<ExitStatus>,
+    profile_pid: Option<i32>,
+    sampled_rss: u64,
 }
 
 impl Drop for Session {
@@ -116,10 +121,16 @@ impl Session {
     }
 
     fn exit(&mut self) -> io::Result<Option<ExitStatus>> {
+        if self.observed_exit.is_some() {
+            return Ok(self.observed_exit);
+        }
         let mut raw = [0; 4];
         match self.control.read(&mut raw) {
             Ok(0) => Err(io::Error::other("TTY supervisor exited without a status")),
-            Ok(4) => Ok(Some(ExitStatus::from_raw(i32::from_ne_bytes(raw)))),
+            Ok(4) => {
+                self.observed_exit = Some(ExitStatus::from_raw(i32::from_ne_bytes(raw)));
+                Ok(self.observed_exit)
+            }
             Ok(_) => Err(io::Error::other("incomplete TTY supervisor status")),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
             Err(error) => Err(error),
@@ -138,6 +149,9 @@ impl Session {
         };
         let ready = unsafe { libc::poll(&mut event, 1, timeout) };
         check(ready)?;
+        if let Some((rss, _)) = self.profile_pid.and_then(resources::snapshot) {
+            self.sampled_rss = self.sampled_rss.max(rss);
+        }
         if event.revents & libc::POLLIN == 0 {
             return Ok(false);
         }
@@ -158,8 +172,12 @@ impl Session {
         found: impl Fn(&str) -> bool,
     ) -> io::Result<Option<u128>> {
         while since.elapsed() < self.limit {
-            if self.read(10)? && found(&self.screen.screen().contents()) {
-                return Ok(Some(since.elapsed().as_micros()));
+            if self.read(10)? {
+                if found(&self.screen.screen().contents()) {
+                    return Ok(Some(since.elapsed().as_micros()));
+                }
+            } else if self.profile_pid.is_some() && self.exit()?.is_some() {
+                break;
             }
         }
         Ok(None)
@@ -210,6 +228,10 @@ fn supervise(args: &[std::ffi::OsString]) -> io::Result<()> {
     if redirect {
         command.stdout(File::create(&args[2])?);
     }
+    let resources = std::env::var_os("TIG_P03_RESOURCES").map(PathBuf::from);
+    if let Some(dir) = &resources {
+        command.env("GIT_TRACE2_EVENT", dir.join("git.jsonl"));
+    }
     let mut child = command.spawn()?;
     if notify {
         control.write_all(&child.id().to_ne_bytes())?;
@@ -231,8 +253,12 @@ fn supervise(args: &[std::ffi::OsString]) -> io::Result<()> {
             }
         }
     }
-    let status = child.wait()?;
-    control.write_all(&status.into_raw().to_ne_bytes())?;
+    let status = if let Some(dir) = resources {
+        resources::reap(child.id(), &dir)?
+    } else {
+        child.wait()?.into_raw()
+    };
+    control.write_all(&status.to_ne_bytes())?;
     control.read(&mut [0])?;
     Ok(())
 }
@@ -243,7 +269,8 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         Err(std::env::VarError::NotPresent) => LIMIT,
         Err(error) => return Err(io::Error::other(error)),
     };
-    let notify = matches!(scenario, "signal" | "suspend");
+    let profile = std::env::var_os("TIG_P03_RESOURCES").is_some();
+    let notify = profile || matches!(scenario, "signal" | "suspend");
     let no_tty = scenario == "no-tty";
     let expected_error = match scenario {
         "no-tty" => "controlling terminal",
@@ -264,6 +291,28 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             None,
             "p01-history-0256",
             Some((Action::Key(b'Z'), "of 256", "p01-history-0001")),
+        ),
+        "large-history" => (
+            &[],
+            None,
+            "Fixture commit 100000",
+            Some((Action::Key(b'Z'), "of 100000", "Fixture commit 1")),
+        ),
+        "large-diff" => (
+            &["show", "HEAD"],
+            None,
+            "+line 0001",
+            Some((Action::Key(b'Z'), "of 4122", "+line 4096")),
+        ),
+        "split" | "large-split" => (
+            &[],
+            None,
+            if scenario == "split" {
+                "p01-history-0256"
+            } else {
+                "Fixture commit 100000"
+            },
+            Some((Action::Key(b'\r'), "", "diff --git")),
         ),
         "resize" => (
             &[],
@@ -351,6 +400,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         cmd.arg("--redirect")
             .arg(evidence.canonicalize()?.join("stdout.bin"));
     }
+    if profile {
+        cmd.env("TIG_P03_RESOURCES", evidence.canonicalize()?);
+    }
     cmd.arg(binary)
         .args(args)
         .current_dir(repo)
@@ -379,6 +431,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         screen: vt100::Parser::new(ROWS, COLS, 0),
         transcript: Vec::new(),
         limit,
+        observed_exit: None,
+        profile_pid: None,
+        sampled_rss: 0,
     };
     let pid = if notify {
         let mut bytes = [0; 4];
@@ -388,26 +443,39 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     } else {
         0
     };
+    session.profile_pid = profile.then_some(pid);
     let ready = if anchor.is_empty() {
         None
     } else {
         session.anchor(start, anchor)?
     };
     let first = session.screen.screen().contents();
+    let startup = profile.then(|| resources::snapshot(pid)).flatten();
+    let startup_peak = session.sampled_rss;
+    session.sampled_rss = 0;
     let response = if let (Some(_), Some((input, loaded, expected))) = (ready, action) {
         let mut screen = session.screen.screen().contents();
         if !screen.contains(loaded) {
             session.anchor(Instant::now(), loaded)?;
             screen = session.screen.screen().contents();
         }
-        let done = screen.contains(loaded) && !screen.contains(expected);
+        let found = |screen: &str| {
+            if scenario == "large-history" {
+                screen
+                    .lines()
+                    .any(|line| line.trim_end().ends_with(expected))
+            } else {
+                screen.contains(expected)
+            }
+        };
+        let done = screen.contains(loaded) && !found(&screen);
         let response = if done {
             let sent = Instant::now();
             match input {
                 Action::Key(key) => session.master.write_all(&[key])?,
                 Action::Resize => session.resize()?,
             }
-            session.anchor(sent, expected)?
+            session.wait_for(sent, found)?
         } else {
             None
         };
@@ -417,7 +485,38 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         None
     };
     let mut steps = true;
-    if scenario == "focus" {
+    if matches!(scenario, "split" | "large-split") && response.is_some() {
+        let (end, history_tail) = if scenario == "split" {
+            ("+p01-line-4096", "1146f170cf14d2022")
+        } else {
+            ("+line 4096", "b7baaa2981d8bea6")
+        };
+        // The vertical C split clips the total in its title.
+        // shortcut: settle for 150 ms on this fixed diff, use an explicit load event if larger fixtures are added.
+        let settled = Instant::now();
+        while settled.elapsed() < Duration::from_millis(150) {
+            session.read(10)?;
+        }
+        fs::write(
+            evidence.join("before-focus.screen"),
+            session.screen.screen().contents(),
+        )?;
+        let mut focus = None;
+        if !session.screen.screen().contents().contains(end) {
+            let sent = Instant::now();
+            session.master.write_all(b"\tZ")?;
+            focus = session
+                .wait_for(sent, |screen| {
+                    screen.contains(end) || screen.contains(history_tail)
+                })?
+                .filter(|_| session.screen.screen().contents().contains(end));
+        }
+        fs::write(
+            evidence.join("focus-diff-us"),
+            focus.map(|n| n.to_string()).unwrap_or_default(),
+        )?;
+        steps = focus.is_some();
+    } else if scenario == "focus" {
         for (index, (key, expected)) in [
             (b'\r', "diff --git"),
             (b'\t', "[diff*]"),
@@ -497,14 +596,48 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         session.master.write_all(b"\r")?;
     }
 
+    if profile && ready.is_some() {
+        while session.read(0)? {}
+        let settled = Instant::now();
+        while settled.elapsed() < Duration::from_millis(150) {
+            session.read(10)?;
+        }
+        let action_peak = session.sampled_rss;
+        session.sampled_rss = 0;
+        let action = resources::snapshot(pid);
+        let bytes = session.transcript.len();
+        let idle = Instant::now();
+        while idle.elapsed() < Duration::from_millis(250) {
+            session.read(10)?;
+        }
+        fs::write(
+            evidence.join("phase-peak-rss.tsv"),
+            format!("{startup_peak}\t{action_peak}\t{}\n", session.sampled_rss),
+        )?;
+        resources::record(
+            evidence,
+            startup,
+            action,
+            resources::snapshot(pid),
+            idle.elapsed(),
+            session.transcript.len() - bytes,
+        )?;
+    }
     let last = session.screen.screen().contents();
     let quit = expected_error.is_empty() && scenario != "signal";
+    let quitting = Instant::now();
     let exit = session.finish(quit)?;
     let timeout = exit.is_none();
     let elapsed = start.elapsed().as_micros();
     let after = termios(&slave)?;
     let restored = tty_restored(&before, &after);
     let cursor = !session.screen.screen().hide_cursor();
+    if profile && matches!(scenario, "pipe" | "raw" | "rev") && exit.is_some_and(|s| s.success()) {
+        fs::write(
+            evidence.join("recovery-us"),
+            format!("{}\n", quitting.elapsed().as_micros()),
+        )?;
+    }
     fs::write(evidence.join("first.screen"), first)?;
     fs::write(evidence.join("last.screen"), last)?;
     fs::write(evidence.join("tty.bin"), &session.transcript)?;
