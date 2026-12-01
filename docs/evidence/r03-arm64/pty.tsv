@@ -1,0 +1,7 @@
+scenario	c_exit	rust_exit	c_termios	rust_termios	c_reaped	rust_reaped
+r03-blame-parent	0	0	true	true	true	true
+r03-grep-ref	0	0	true	true	true	true
+r03-grep-worktree	0	0	true	true	true	true
+r03-hunk	0	0	true	true	true	true
+r03-submodule	0	0	true	true	true	true
+r03-tree	0	0	true	true	true	true
