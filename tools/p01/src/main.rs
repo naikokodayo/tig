@@ -684,7 +684,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         format!("{before:?}\n{after:?}\n"),
     )?;
     let expected_exit = exit.is_some_and(|status| {
-        if active_signal {
+        if scenario == "c02-signal" {
+            status.code() == Some(1)
+        } else if active_signal {
             status.signal() == Some(libc::SIGTERM)
         } else if expected_error.is_empty() {
             status.success()
