@@ -246,6 +246,15 @@ impl PaneState {
         self.rows.get(self.position)?.oid.as_deref()
     }
 
+    fn display_row(&self, index: usize, tab_size: usize) -> String {
+        let text = &self.rows[index].text;
+        if let Some(history) = &self.history {
+            clean(&history.display(index, text), tab_size)
+        } else {
+            clean(text, tab_size)
+        }
+    }
+
     fn update(
         &mut self,
         view: &mut AppView,
@@ -266,7 +275,7 @@ impl PaneState {
             .skip(self.top)
             .take(visible)
             .map(|(i, row)| match &row.oid {
-                Some(oid) if self.format != Format::Log => {
+                Some(oid) if self.format == Format::Raw => {
                     let marker = if i == self.position { '>' } else { ' ' };
                     format!(
                         "{marker} {} {}",
@@ -274,7 +283,7 @@ impl PaneState {
                         clean(&row.text, tab_size)
                     )
                 }
-                _ => clean(&row.text, tab_size),
+                _ => self.display_row(i, tab_size),
             });
         let report = self.status.iter().map(|status| clean(status, tab_size));
         send_lines(
@@ -765,12 +774,13 @@ mod tests {
         pane.pending_oid = Some(second.clone());
         pane.pending_line = Some(0);
         pane.batch(
-            format!("{first}\0\0>\0Author\0immediate\n{second}\0\0>\0Author\0caf").as_bytes(),
+            format!("{first}\0\0>\0\0Author\0\0immediate\n{second}\0\0>\0\0Author\0\0caf")
+                .as_bytes(),
         );
         pane.batch(b"\xc3");
         assert_eq!(pane.selected_oid(), Some(first.as_str()));
         pane.batch(b"\xa9\r");
-        pane.batch(format!("\n{third}\0\0>\0Author\0").as_bytes());
+        pane.batch(format!("\n{third}\0\0>\0\0Author\0\0").as_bytes());
         pane.batch(b"\xff");
         assert_eq!(pane.selected_oid(), Some(second.as_str()));
         assert!(pane.rows[1].text.ends_with("café"));
