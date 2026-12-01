@@ -211,7 +211,7 @@ pub(super) fn run(binary: &Path, evidence: &Path) -> io::Result<()> {
             _ => None,
         };
         let success = success
-            && filter.is_none_or(|(title, excluded)| {
+            && filter.map_or(true, |(title, excluded)| {
                 screen.contains(title) && excluded.iter().all(|name| !screen.contains(name))
             });
         let unchanged = if name == "r04-refresh" {
