@@ -45,3 +45,15 @@ export K02_TEST_SHELL=1 TEST_OPTS=verbose
 C 最终 18/18、61/61 条断言。首次合跑中的 `tree/chdir-test` 与 `tree/submodule-editor-test` 超时，在新的隔离目录单项复跑分别通过 8/8、6/6。Rust 通过 4/18 项和 39/61 条断言。通过项为树的目录切换、递归树、grep 指定初始行以及 blame 修订范围。 [原始脚本逐项结果](evidence/r03-arm64/original.tsv)
 
 其余 22 条差异包括树列的配置切换与特殊路径显示，grep 在连续查询、空结果和初始分栏的屏幕，blame 递进后的滚动位置、历史路径列、diff 分栏和 stash 回放，以及树到 blob 的折行画面。树、子模块、工作树和 grep 的外部编辑器断言归 W02。R03 的 PTY 功能结果可用于集成，冻结屏幕差分仍留在 K02 追踪。原始日志和对比屏幕留在本机证据目录的 `frozen`、`c-retry-*` 与 `accepted/original-rust`。
+
+## 合入生产状态、帮助、终端与引用
+
+从 R03 的 `268908e865c4616b0adeed83d1a2280b0a4e4578` 合并含 R05、R06 和 K01 的 `bd1e9bf4a9971fa4ad1fe110c04978845b576c9f`，整合提交为 `99df5049566c5ebe94b4b0a1a962389ff7747490`。再合并协调者核准的引用基线 `6505fbc7735d019b9bede6d906e87db1788a9873`。最终受验生产头为 `fd67a460ec420cdf1ea6396d21d70f81df121a81`。两次合并分别保留状态、帮助和引用的请求入口，以及 R03 的目录、文件、归属和 PTY 入口。终端显示仍通过 K01 字素与终端调色板实现。
+
+W02 可从 `Browser::file_selection()` 获取只读 `FileSelection`。其 `path` 是仓库根相对的原字节 `&OsStr`，`line` 是可选的零基行号，`revision` 是可选的对象名。diff hunk 保留补丁侧，归属行返回原始文件和源行。选中状态条目保留新路径，只有可对应当前文件的 stage 行才附行号。`Browser::repository_context()` 提供原始调用 cwd 和 Git 上下文，调用 `discover()` 获取 worktree 和 git-dir。跨刷新时应复制选择值。
+
+同一份 `Cargo.lock` 与 `6505fbc7` 逐字节一致，SHA-256 为 `b79054dc840d7a1633b69ba76a03ffcea4c351c2a9e8b2fe8ba1d5e0b610f723`。应用和 PTY 驱动均以 Rust 1.97.0 锁定离线 release 构建，应用 23 项单测、驱动 3 项单测通过。候选为 arm64，SHA-256 为 `52bdae5b0416a9f38c529b6affb933aa6b0a2713e4d6f29bf316f9cbfc42b489`。
+
+该单一候选通过 R03 的 6 项、R02 的 12 项、R04 的 9 项、R05 的 3 项真实 PTY，以及 `r04-cross`。R05 和交叉场景的仓库快照逐字节一致。K01 的 C 和 Rust 各 4 项 PTY 通过。另一场 24×100 PTY 中验证了树与实时帮助返回、帮助直达状态、状态经帮助进入树后返回，以及预览进入帮助后返回。四组屏幕和前后 termios 分别逐字节一致。原始证据位于本机 `/tmp/tig-r03-integrate.GJZdpF`，其中 `paired-integrated` 和 `final` 保存命令、屏幕、终端字节、构建和原始回放日志。
+
+冻结原脚本保留原断言。C 沿用 18/18 项、61/61 条断言结果，整合后的 Rust 通过 5/18 项、44/61 条断言。grep 的 `:g` 进入同一检索提示，连续查询和无结果画面补齐，`grep/default-test` 的 9 条断言全部通过。K01 合入后 `blame/stash-test` 的 diff 初始屏幕也通过。剩余差异包括树排序列与特殊路径显示、grep refspec 的子窗格位置、blame 父提交和溯源后的视口与列、归属的 stash 回放、树到 blob 的折行，以及 W02 的外部编辑器。 [整合后逐项结果](evidence/r03-arm64/integrated-original.tsv)
