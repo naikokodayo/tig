@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::git::trace::TraceCommand as _;
 use crate::git::Context;
 
+pub(crate) mod builtin;
 mod syntax;
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -103,7 +105,7 @@ impl Config {
     fn read_git(&mut self, context: &Context) -> io::Result<()> {
         let output = context
             .command(["config", "--null", "--list"], false)
-            .output()?;
+            .traced_output()?;
         if !output.status.success() {
             return Ok(());
         }

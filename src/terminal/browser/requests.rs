@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::config::{expand, home_path, words};
+use crate::git::trace::TraceCommand as _;
 use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 use std::{
     ffi::OsStr,
@@ -806,7 +807,7 @@ impl Browser {
         let git_value = |args: &[&str]| {
             self.context
                 .command(args, false)
-                .output()
+                .traced_output()
                 .ok()
                 .filter(|output| output.status.success())
                 .map_or_else(OsString::new, |mut output| {
@@ -1133,18 +1134,31 @@ impl Browser {
     fn save_display(&mut self, path: &Path, area: Rect) -> io::Result<()> {
         let mut out = io::BufWriter::new(File::create(path)?);
         let areas = self.areas(export_area(area));
+        let history = self.panes[0]
+            .as_ref()
+            .is_some_and(|pane| pane.history.is_some());
+        let export_acs = matches!(self.config.value(b"line-graphics"), None | Some(b"default"));
         let mut panes = [Vec::new(), Vec::new()];
         for (i, pane) in self.panes.iter_mut().enumerate() {
             if let Some(pane) = pane
                 && !areas[i].is_empty()
             {
                 let height = usize::from(areas[i].height.saturating_sub(1));
-                let separator =
-                    u16::from(pane.label == "diff" && i == 1 && areas[1].x > areas[0].x);
-                let width = usize::from(areas[i].width.saturating_sub(separator));
+                let width = usize::from(areas[i].width);
                 pane.configure_display(&self.config, width);
                 pane.align_viewport(width, height);
-                panes[i].extend(pane.visible_rows(width, height).map(|(_, text)| text));
+                let divider = if pane.ascii_numbers { '|' } else { '│' };
+                panes[i].extend(pane.visible_rows(width, height).map(|(_, mut text)| {
+                    // History exports use the upstream ACS source byte for the divider.
+                    if history
+                        && export_acs
+                        && pane.number_interval.is_some()
+                        && let Some(offset) = text.find(divider)
+                    {
+                        text.replace_range(offset..offset + divider.len_utf8(), "x");
+                    }
+                    text
+                }));
                 panes[i].resize(height, String::new());
                 if pane.label == "help" {
                     panes[i].push(pane.help_title(areas[i].width, height));
@@ -1227,7 +1241,7 @@ impl Browser {
                 panes[i].push(format!("{title}{:padding$}{percent}", ""));
             }
         }
-        if areas[1].x > areas[0].x {
+        if !areas[0].is_empty() && !areas[1].is_empty() && areas[1].x > areas[0].right() {
             for (left, right) in panes[0].iter().zip(&panes[1]) {
                 let left = cells::truncate(left, usize::from(areas[0].width));
                 let padding = usize::from(areas[0].width) - cells::width(left);
@@ -1235,25 +1249,14 @@ impl Browser {
                     out,
                     "{left}{:padding$}|{}",
                     "",
-                    cells::truncate(right, usize::from(areas[1].width.saturating_sub(1)))
-                        .trim_end()
+                    cells::truncate(right, usize::from(areas[1].width)).trim_end()
                 )?;
             }
         } else {
-            for (index, (pane, area)) in panes.iter().zip(areas).enumerate() {
+            for (pane, area) in panes.iter().zip(areas) {
                 for line in pane {
-                    let line = cells::truncate(line, usize::from(area.width));
-                    let trimmed = line.trim_end();
-                    let text = if trimmed.is_empty()
-                        && self.panes[index]
-                            .as_ref()
-                            .is_some_and(|pane| pane.label == "help")
-                    {
-                        " "
-                    } else {
-                        trimmed
-                    };
-                    writeln!(out, "{text}")?;
+                    let line = cells::truncate(line, usize::from(area.width)).trim_end();
+                    writeln!(out, "{}", if line.is_empty() { " " } else { line })?;
                 }
             }
         }
@@ -1271,7 +1274,7 @@ fn export_area(area: Rect) -> Rect {
 impl External {
     pub(in crate::terminal) fn run(&mut self, script: bool) -> io::Result<Option<String>> {
         if self.echo {
-            let output = self.command.stdin(Stdio::null()).output()?;
+            let output = self.command.stdin(Stdio::null()).traced_output()?;
             let text = if output.stdout.is_empty() {
                 &output.stderr
             } else {
@@ -1291,7 +1294,7 @@ impl External {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
         }
-        let status = self.command.status()?;
+        let status = self.command.traced_status()?;
         Ok((!status.success()).then(|| format!("Command failed ({status})")))
     }
 }

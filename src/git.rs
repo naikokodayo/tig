@@ -8,7 +8,9 @@ use std::{
 };
 
 mod read;
+pub(crate) mod trace;
 pub use read::{OutputStatus, ReadEvent, ReadEventKind, ReadProcess};
+use trace::TraceCommand as _;
 
 #[derive(Debug)]
 pub struct Context {
@@ -111,6 +113,24 @@ impl Context {
         command
     }
 
+    /// Classify a suffix of original argv using Git's revision/path rules.
+    pub(crate) fn implicit_path_start(&self, input: &[OsString]) -> io::Result<Option<usize>> {
+        let output = self
+            .read_only_command(["rev-parse", "--no-revs", "--no-flags"])
+            .args(input)
+            .traced_output()?;
+        let bytes = checked(output)?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        path_suffix(input, &bytes).map(Some).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Git path output does not match argv",
+            )
+        })
+    }
+
     pub fn discover(&self) -> io::Result<Option<Repo>> {
         let output = self
             .command(
@@ -123,7 +143,7 @@ impl Context {
                 false,
             )
             .env("LC_ALL", "C")
-            .output()?;
+            .traced_output()?;
         if output.status.code() == Some(128)
             && output
                 .stderr
@@ -149,7 +169,7 @@ impl Context {
     }
 
     fn rev_parse(&self, option: &str) -> io::Result<Vec<u8>> {
-        checked(self.command(["rev-parse", option], false).output()?)
+        checked(self.command(["rev-parse", option], false).traced_output()?)
     }
 
     /// Fresh reference snapshot. Git prohibits spaces and newlines in ref names.
@@ -164,10 +184,10 @@ impl Context {
                 .args(args.iter().map(|arg| OsStr::from_bytes(arg)))
                 .env("GIT_OPTIONAL_LOCKS", "0")
                 .env("GIT_NO_LAZY_FETCH", "1")
-                .output()?
+                .traced_output()?
         } else {
             self.read_only_command(["show-ref", "--head", "--dereference"])
-                .output()?
+                .traced_output()?
         };
         if configured.is_none()
             && output.status.code() == Some(1)
@@ -233,6 +253,17 @@ pub(crate) fn checked(output: Output) -> io::Result<Vec<u8>> {
             stderr: output.stderr,
         }))
     }
+}
+
+pub(crate) fn path_suffix(input: &[OsString], mut output: &[u8]) -> Option<usize> {
+    // Match Git output to the original operands, including embedded newlines.
+    for (i, arg) in input.iter().enumerate().rev() {
+        output = output.strip_suffix(b"\n")?.strip_suffix(arg.as_bytes())?;
+        if output.is_empty() {
+            return Some(i);
+        }
+    }
+    None
 }
 
 fn invalid_repo_output() -> io::Error {

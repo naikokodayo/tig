@@ -81,7 +81,7 @@ test ! -e "$tig_probe/install/bin/tig-pick"
 ## 发布树边界
 
 - 根 Makefile、Autoconf、旧安装/发布脚本、AppVeyor、Snap、RPM 和 Cygport 入口由固定历史提供。原 `test/` 树也从归档提供。镜像浅克隆时，CI 按完整 SHA 获取并检查 `FETCH_HEAD`，再由 K02 归档相同提交。
-- Rust 使用 `include_str!` 读取 `src/{tig,options}.c` 和 `include/tig/{options,request,tig}.h` 中的配置和动作表。这五个原文件是 Cargo 的编译期数据，保留原版权与许可。移除这些数据需要先迁移 Rust 配置解析和帮助页的表来源。
+- Rust 配置校验和帮助共用[内置数据](../src/config/builtin.rs)，默认选项和按键继续由 [`tigrc`](../tigrc) 提供。内置数据沿用 Jonas Fonseca 的版权与 GPL-2.0-or-later。原 C 声明从冻结归档查阅，当前 Cargo 包直接携带 Rust 数据和 `tigrc`。
 - 保留 [手册](../doc/manual.adoc)、[命令参考](../doc/tig.1.adoc)、[配置参考](../doc/tigrc.5.adoc) 和[内置默认配置](../tigrc)。Cargo 安装二进制，手册源和站点索引留在源码包。需格式化的上游手册可在冻结归档内使用原 `make doc-man`（AsciiDoc 与 xmlto）。后续自动安装当前手册时应接入独立的文档构建与安装步骤。
 - 保留 [Bash 补全](../contrib/tig-completion.bash)、[Zsh 补全](../contrib/tig-completion.zsh) 和 [contrib 配置示例](../contrib/)。补全接入对应 shell，配置通过 `TIGRC_USER` 或 `source` 加载。Cargo 可同时安装 `tig` 和 `tig-pick`，选择器的 [配对证据](tig-pick.md) 覆盖 stdout、取消与终端恢复。仓库里的 [兼容入口](../contrib/tig-pick) 继续从 PATH 调用 Tig。可选的 `diff-highlight` 来自 Git 附带的脚本或用户指定程序；它由 Rust 预览入口调用。
 - 最终集成功能、完整 K02、正式性能及目标系统的发布门仍按迁移计划验收。Apple SDK 的 `LC_BUILD_VERSION.minos` 只记录链接器部署标记。
@@ -98,3 +98,13 @@ test ! -e "$tig_probe/install/bin/tig-pick"
 两侧各用 K02 的 `TEST_SHELL` 钩子运行原 `test/script/default-test` 和 `test/graph/00-simple-test`，分别通过 5 条和 1 条断言。负控令 `/usr/bin/true` 充当 `tig`，第一项出现 1 条原断言失败，原 make 和脚本仍退出 0。K02 单测确认不完整的断言结果无法匹配 C。此次只运行选定钩子与负控，完整 K02、正式性能和 GitHub Actions 仍待验收。
 
 证据位于 `/tmp/tig-release-trim.gispme`，其中 `build.log`、`install.log`、`binary.txt`、`uninstall.log`、`package-list.txt`、`package-build.log`、`shallow-fetch.log`、`archive-inventory.txt`、三份 `*-hook.log` 及 PTY 日志可复核。
+
+## Rust 内置数据验收
+
+以 `461ef22762f716b42d1fd88f3e462acfb89d87f1` 为父提交。逐项核对父提交从 C 声明读出的结果与 Rust 静态表。106 条选项声明按原先首项优先得到 86 个名字，弃用选项、颜色和绑定映射分别核对 12、24、25 条。61 个可接受请求包括 `none`，帮助沿用 14 个视图、60 条带描述的请求和 18 条切换项的原有顺序。内置 `tigrc` 的字节与冻结上游相同，包含 48 条 `set`、108 条 `bind` 和 117 条 `color` 声明。
+
+Apple Silicon 上用 Rust/Cargo 1.97.0 运行 `cargo build --locked --offline --release` 和 `cargo test --locked --offline --release`，28 项单测通过。分别用冻结 C、父提交和新产物，通过冻结 Makefile 的 `SYSTEM_TIG=1 -o test/tools/test-graph` 运行 22 个原脚本。冻结 C 通过 132 条断言，父提交和新产物均通过 98 条、失败 34 条，逐项标记一致。三个 help 脚本共通过 5 条，`builtin-save`、`builtin-error` 各通过 1 条。34 条既有失败均为画面差分，`width` 为 27/54、`truncation` 为 7/14。五份帮助屏幕和 `builtin-save` 导出的选项在父子版本间逐字节一致。C03 驱动另在父子版本各通过 11 个 PTY 会话。
+
+`cargo package --locked --offline --no-verify` 生成 127 文件的 crate。解包目录含锁文件、许可证、内置 Rust 表和 `tigrc`，独立运行同一锁定离线 release 构建得到 arm64 产物。父提交的编译依赖清单含五份 C/头文件，候选及解包 crate 的清单均改为 Rust 内置表和 `tigrc`。已有锁定依赖 `onig_sys` 与 `zstd-sys` 在冷构建中仍编译依赖自带的原生库，Apple 工具链依然是构建前提。
+
+原脚本目标和复核日志位于 `/tmp/tig-macos-builtins.SldV2j`，包括 `replay.sh`、`results.tsv`、`audit.log`、`exports.log`、三侧 `*-tig.d` 和 `package-build.log`。

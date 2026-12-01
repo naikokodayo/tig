@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use crate::git::trace::TraceCommand as _;
 use crate::{
     config::{home_path, Config},
     git::Context,
@@ -67,7 +68,7 @@ fn default_program(cwd: &Path) -> Option<PathBuf> {
     if let Ok(output) = Command::new("git")
         .arg("--exec-path")
         .current_dir(cwd)
-        .output()
+        .traced_output()
         && output.status.success()
         && let Some(path) = output.stdout.strip_suffix(b"\n")
     {

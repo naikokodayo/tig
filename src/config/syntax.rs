@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Compatibility names and diagnostics follow Tig's src/options.c.
+use super::builtin::{
+    option_kind, OptionKind, BIND_ALIASES, COLOR_ALIASES, OBSOLETE_OPTIONS, REQUEST_GROUPS, VIEWS,
+};
 use super::{color, normalize_option, Config};
 use unicode_width::UnicodeWidthStr;
 
-const OPTIONS: &str = include_str!("../../include/tig/options.h");
-const REQUESTS: &str = include_str!("../../include/tig/request.h");
-const VIEWS: &str = include_str!("../../include/tig/tig.h");
-const C_OPTIONS: &str = include_str!("../options.c");
 const COLUMNS: &[&str] = &[
     "author",
     "committer",
@@ -23,46 +22,19 @@ const COLUMNS: &[&str] = &[
     "text",
 ];
 
-fn remap<'a>(from: &str, section: &'a str) -> Option<&'a str> {
-    section
-        .lines()
-        .take_while(|line| !line.trim_start().starts_with("};"))
-        .find_map(|line| {
-            let mut fields = line.split('"');
-            fields.next()?;
-            (fields.next()? == from).then(|| fields.nth(1)).flatten()
-        })
-}
-
-fn known_option(name: &str) -> Option<&'static str> {
-    let name = name.replace('-', "_");
-    OPTIONS.lines().find_map(|line| {
-        let (key, rest) = line.trim_start().strip_prefix("_(")?.split_once(',')?;
-        (key == name).then(|| rest.split(',').next().unwrap().trim())
-    })
+fn remap<'a>(from: &str, entries: &'a [(&str, &str)]) -> Option<&'a str> {
+    entries
+        .iter()
+        .find_map(|&(key, value)| (key == from).then_some(value))
 }
 
 fn known_request(name: &str) -> bool {
-    let enum_name = name.replace('-', "_");
-    REQUESTS.lines().any(|line| {
-        line.trim_start()
-            .strip_prefix("REQ_(")
-            .and_then(|line| line.split_once(','))
-            .is_some_and(|(request, _)| request.eq_ignore_ascii_case(&enum_name))
-    }) || name.strip_prefix("view-").is_some_and(|name| {
-        VIEWS
-            .split_once("#define VIEW_INFO(_)")
-            .unwrap()
-            .1
-            .lines()
-            .skip(1)
-            .map_while(|line| line.trim_start().strip_prefix("_("))
-            .any(|line| {
-                line.split_once(',')
-                    .and_then(|(_, rest)| rest.split_once(')'))
-                    .is_some_and(|(view, _)| view.trim() == name)
-            })
-    })
+    REQUEST_GROUPS
+        .iter()
+        .any(|(_, requests)| requests.iter().any(|&(request, _)| request == name))
+        || name
+            .strip_prefix("view-")
+            .is_some_and(|view| VIEWS.contains(&view))
 }
 
 fn flags(action: &[u8]) -> Result<(), String> {
@@ -123,13 +95,7 @@ fn validate_set(config: &Config, args: &mut [Vec<u8>]) -> Result<Option<String>,
     if !matches!(op.as_slice(), b"=" | b"+=") {
         return Err(format!("No value assigned to {name}"));
     }
-    let obsolete = C_OPTIONS.split_once("{ \"author-width\"").unwrap().1;
-    let column = if name == "author-width" {
-        Some("author")
-    } else {
-        remap(&name, obsolete)
-    };
-    if let Some(column) = column {
+    if let Some(column) = remap(&name, OBSOLETE_OPTIONS) {
         return Err(format!(
             "{name} is obsolete; see tigrc(5) for how to set the {column} column option"
         ));
@@ -154,17 +120,17 @@ fn validate_set(config: &Config, args: &mut [Vec<u8>]) -> Result<Option<String>,
     }
     let normalized =
         std::str::from_utf8(key).map_err(|_| format!("Unknown option name: {name}"))?;
-    let column = known_option(normalized)
+    let column = option_kind(normalized)
         .is_none()
         .then(|| normalized.split_once("-view-"))
         .flatten();
     let view = column.map(|(view, _)| format!("{view}-view"));
-    let kind = known_option(view.as_deref().unwrap_or(normalized))
+    let kind = option_kind(view.as_deref().unwrap_or(normalized))
         .ok_or_else(|| format!("Unknown option name: {name}"))?;
-    if op == b"+=" && kind != "const char **" {
+    if op == b"+=" && kind != OptionKind::Args {
         return Err(format!("Option {name} does not support +="));
     }
-    if kind == "const char **" {
+    if kind == OptionKind::Args {
         return Ok(warning);
     }
     let Some(value) = values.first_mut() else {
@@ -218,7 +184,7 @@ fn validate_set(config: &Config, args: &mut [Vec<u8>]) -> Result<Option<String>,
                 _ => {}
             }
         }
-    } else if kind != "view_settings" && kind != "struct ref_format **" {
+    } else if kind == OptionKind::Scalar {
         match normalized {
             "tab-size" => {
                 if !text.parse::<i32>().is_ok_and(|n| (1..=1024).contains(&n)) {
@@ -324,11 +290,7 @@ fn validate_bind(args: &mut [Vec<u8>]) -> Result<Option<String>, String> {
     if name == "none" || known_request(&name) {
         return Ok(None);
     }
-    let toggles = C_OPTIONS
-        .split_once("static const char *toggles[][2] = {")
-        .unwrap()
-        .1;
-    if let Some(mapped) = remap(&name, toggles) {
+    if let Some(mapped) = remap(&name, BIND_ALIASES) {
         let replacement = match name.as_str() {
             "diff-context-down" => ":toggle diff-context -1".into(),
             "diff-context-up" => ":toggle diff-context +1".into(),
@@ -365,13 +327,7 @@ fn validate_color(args: &mut [Vec<u8>]) -> Result<Option<String>, String> {
         }
     }
     let old = String::from_utf8_lossy(name).into_owned();
-    let obsolete = C_OPTIONS.split_once("{ \"acked\"").unwrap().1;
-    let replacement = if old == "acked" {
-        Some("'    Acked-by'")
-    } else {
-        remap(&old, obsolete)
-    };
-    match replacement {
+    match remap(&old, COLOR_ALIASES) {
         Some("") => Err(format!("{old} is obsolete")),
         Some(new) => {
             *name = new.trim_matches('\'').as_bytes().to_vec();

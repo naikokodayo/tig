@@ -45,3 +45,21 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 
 - 锁定的 Rust 1.97 macOS arm64 产物与固定 C 原样运行 11 个脚本。两侧各通过 36 条断言，覆盖 `main/date`、`main/default`、`tigrc/view-column`、`log/{pretty-format,start-on-line,diff-stat,submodule}`、`main/{pretty-raw,stdin,search}` 和 `script/comment`。comment/search 的 9 份屏幕逐字节一致。原脚本通过独立 `PATH` 和保持主端开启的 PTY 运行，避免测试驱动把 EOF 当作终端按键。
 - Rust 单测 28/28，C 和 Rust 图工具各通过 23/23 原图断言。ASan 专属脚本由原框架跳过。小仓库、首批前后 Git 进程检查以及十万提交完整尾跳 smoke 通过。正式发布验收未运行。
+
+## K01 合入后的宽度和主历史差分
+
+基线为 `513cd4f7c58a30dff00b5fe4f32b9164697ea1c5`，C 与断言固定在 `d0e095978f15f90f273cb3dc7c496d65d290afe6`。用 `git archive <C 提交> test` 在隔离目录恢复脚本，分别将已构建的 C 和锁定 arm64 Rust 产物放到 `PATH` 首位，使用保持主端开启的 PTY，夹具初始分支为 master。原始日志、两侧屏幕和 PTY 烟测保存在 `/tmp/tig-r01-width.sozPTrAJ`。Rust 产物 SHA-256 为 `2c45aa507ad63cc7f0714357f01e5c430cdada93616667bc6993498526765b17`。
+
+主历史采用 K01 的列顺序、宽度与单元格裁剪。ID、行号、日期、作者和标题按配置绘制，行号保持 C 的 3 到 9 列限制。窄窗按可用列宽裁剪作者，使用配置的截断符。冻结 `tigrc/width` 从 46/54 提升至 54/54，8 个主历史屏幕与 C 逐字节一致。冻结 `tigrc/truncation` 的 14 条均通过，脚本本身覆盖 grep。补测将主历史作者列设为 11、截断符设为下划线，导出与 C 逐字节一致。
+
+- 主历史的 `commit-order-edge-case` 2/2、`escape-control-characters` 1/1、`graph-argument` 4/4、`no-merges` 1/1、`submodule` 2/2、`vertical-lines` 3/3。修复了显式列省略、精简 raw 管道、从 pager 打开历史、首父拓扑及窄分栏字体单元。
+- `boundary` 与 `merge` 各 0/1，差异剩合成未暂存行，`--merge` 的 Git 边界记录现已匹配 C。 `all-arg` 4/5，引用随外部删除后的自动刷新仍有差异。 `branch-var` 2/3，外部命令仍取仓库当前分支。 `mailmap` 1/2，diff 缺 `git describe` 附注。 `no-matching-commmits` 1/2，Rust 保留未知修订的 Git 诊断。 `filter-args` 生成的屏幕与 C 按原空白比较规则一致，脚本因缺少 `TIG_TRACE` 文件在其断言前终止。
+- 此前 36 条原断言仍全通过，comment/search 的 9 份屏幕逐字节一致。Rust 29 条单测通过，C/Rust 各 23 条图断言通过，ASan 专属脚本由原框架跳过。小仓库、Git 完成前绘制首条及十万提交完整尾跳 smoke 通过。正式性能与发布门未在此轮运行。
+
+## 主历史状态行与宽度合并复验
+
+以 `572c79e5afc795d4f48953fbc21df8063738d9c4` 和 `49a7a9627f36296c58b2bff0c270071cfb67f373` 为双父。历史列继续按配置和窗格宽度绘制，合成状态行单独贡献日期、作者和提交者宽度。合并保留状态请求、定时刷新、W02 请求路由和 Rust 内置配置数据。
+
+- Rust 1.97 arm64 离线锁定 release 构建通过，30 条生产单测通过。真实 PTY 中，两侧冻结 `tigrc/width` 54/54、`tigrc/truncation` 14/14。8 份主历史宽度屏幕逐字节相同。七项状态脚本两侧均通过 33/33。此前 36 条断言和 5 条引用回归均通过，comment/search 九份屏幕与固定 C 逐字节相同，原图断言 23/23。
+- 剩余六项重测为 `main/all-arg` 5/5、`main/branch-var` 2/3、`main/boundary` 1/1、`main/mailmap` 1/2、`main/merge` 1/1、`main/no-matching-commmits` 1/2。固定 C 全部通过。合成未暂存行和 Git 边界同时匹配。剩余差异是外部命令的选中分支、diff 的 describe 附注和未知修订的 stderr。
+- 真实 PTY 验证首条在 Git 退出前绘制、十万提交完整尾跳、定时刷新、进程回收及终端恢复。原始记录位于 `/tmp/tig-r01-unified.7ERdX5Oj`。arm64 `tig` SHA-256 为 `6d446eef46e97b8892e2228f78425132f3714574f6408fbe8b42e3beacde9392`。ASan 专属图脚本由原框架跳过，本轮为功能复验。

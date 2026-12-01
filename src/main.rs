@@ -29,6 +29,7 @@ fn run(args: impl Iterator<Item = std::ffi::OsString>, pick: bool) -> io::Result
         ),
         cli::View::Version => format!("tig version {}", env!("CARGO_PKG_VERSION")),
         _ => {
+            git::trace::configure(&context.cwd);
             if let Some(oid) = terminal::run(launch, context)? {
                 writeln!(io::stdout().lock(), "{oid}")?;
                 return Ok(true);

@@ -136,6 +136,17 @@ pub(super) fn author(
     out: &mut String,
     delimiter: &str,
 ) {
+    author_fit(text, column, natural, out, delimiter, usize::MAX);
+}
+
+pub(super) fn author_fit(
+    text: &str,
+    column: &Column,
+    natural: usize,
+    out: &mut String,
+    delimiter: &str,
+    available: usize,
+) {
     let abbreviate = column.abbreviated || matches!(column.width.max(column.maxwidth), 1..=10);
     let mut abbreviated = String::new();
     let text = if abbreviate {
@@ -158,7 +169,7 @@ pub(super) fn author(
     field(
         out,
         text,
-        room,
+        room.min(available),
         false,
         if room > 10 { delimiter } else { "" },
     );

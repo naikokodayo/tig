@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+use std::{
+    ffi::OsStr,
+    fs::OpenOptions,
+    io::{self, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Output},
+    sync::{Mutex, OnceLock},
+};
+
+static TRACE: OnceLock<PathBuf> = OnceLock::new();
+static APPEND: Mutex<()> = Mutex::new(());
+
+pub(crate) fn configure(cwd: &Path) {
+    if let Some(path) = std::env::var_os("TIG_TRACE").filter(|path| !path.is_empty()) {
+        let _ = TRACE.set(cwd.join(path));
+    }
+}
+
+fn argv(command: &Command) -> Option<Vec<u8>> {
+    let mut args = command.get_args();
+    let program = match command.get_program().as_bytes() {
+        b"/usr/bin/sandbox-exec" => {
+            // Skip the launcher and its profile. Record the actual Git argv.
+            if args.next()? != "-p" {
+                return None;
+            }
+            args.nth(1)?
+        }
+        _ => command.get_program(),
+    };
+    if Path::new(program).file_name()? != OsStr::new("git") {
+        return None;
+    }
+    let mut row = Vec::new();
+    for arg in std::iter::once(program).chain(args) {
+        row.extend_from_slice(arg.as_bytes());
+        row.push(b' ');
+    }
+    row.push(b'\n');
+    Some(row)
+}
+
+fn append(bytes: &[u8]) {
+    let Some(path) = TRACE.get() else { return };
+    if bytes.is_empty() {
+        return;
+    }
+    let Ok(_guard) = APPEND.lock() else { return };
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        // SAFETY: this descriptor remains valid until the end of the block.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            let _ = file.write_all(bytes);
+        }
+    }
+}
+
+fn record(command: &Command) -> bool {
+    if TRACE.get().is_some()
+        && let Some(row) = argv(command)
+    {
+        append(&row);
+        return true;
+    }
+    false
+}
+
+pub(crate) trait TraceCommand {
+    fn traced_output(&mut self) -> io::Result<Output>;
+    fn traced_spawn(&mut self) -> io::Result<Child>;
+    fn traced_status(&mut self) -> io::Result<ExitStatus>;
+}
+
+impl TraceCommand for Command {
+    fn traced_output(&mut self) -> io::Result<Output> {
+        let trace = record(self);
+        let result = self.output()?;
+        if trace {
+            append(&result.stderr);
+        }
+        Ok(result)
+    }
+
+    fn traced_spawn(&mut self) -> io::Result<Child> {
+        record(self);
+        self.spawn()
+    }
+
+    fn traced_status(&mut self) -> io::Result<ExitStatus> {
+        record(self);
+        self.status()
+    }
+}
+
+pub(super) fn stderr_tracing(command: &Command) -> bool {
+    TRACE.get().is_some() && argv(command).is_some()
+}
+
+pub(super) fn stderr(bytes: &[u8]) {
+    append(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn trace_records_git_argv_after_sandbox_prefix_without_reencoding() {
+        let path = OsStr::from_bytes(b"path with space\n\xff");
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.args(["-p", "profile", "git", "--no-pager", "log", "--"]);
+        command.arg(path);
+        assert_eq!(
+            argv(&command).unwrap(),
+            b"git --no-pager log -- path with space\n\xff \n"
+        );
+        assert!(argv(&Command::new("other")).is_none());
+    }
+}

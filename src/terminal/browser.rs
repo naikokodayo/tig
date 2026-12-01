@@ -91,7 +91,8 @@ struct PaneState {
     blob_path: Option<OsString>,
     blob_origin: Option<(Option<String>, OsString)>,
     number_interval: Option<usize>,
-    ascii_ref_numbers: bool,
+    history_width: usize,
+    ascii_numbers: bool,
     center_reference: bool,
     tab_size: usize,
     columns: Vec<cells::Column>,
@@ -146,7 +147,8 @@ impl PaneState {
             blob_path: None,
             blob_origin: None,
             number_interval: None,
-            ascii_ref_numbers: false,
+            history_width: usize::MAX,
+            ascii_numbers: false,
             center_reference: false,
             tab_size: 8,
             columns: Vec::new(),
@@ -210,7 +212,7 @@ impl PaneState {
                     && !*stdin
                     && (!filter || config.enabled(b"show-changes", true))
                     && input.iter().any(|arg| !arg.as_bytes().starts_with(b"-")))
-                .then(|| history::implicit_path_start(context, &input))
+                .then(|| context.implicit_path_start(&input).ok().flatten())
                 .flatten()
             });
         self.history_paths.clear();
@@ -255,6 +257,7 @@ impl PaneState {
             ),
             "grep" => (b"grep-view", &[b"file-name", b"line-number", b"text"]),
             "refs" => (b"refs-view", &[b"date", b"author", b"ref", b"commit-title"]),
+            "main" => (b"main-view", &[b"date", b"author", b"commit-title"]),
             _ => (b"", &[]),
         };
         if !scope.is_empty() {
@@ -280,9 +283,10 @@ impl PaneState {
         if self.label == "help" {
             return;
         }
-        self.ascii_ref_numbers =
-            (self.references.is_some() || self.history.is_some() || self.format == Format::Log)
-                && config.value(b"line-graphics") == Some(b"ascii");
+        self.history_width = width;
+        let graphics = config.value(b"line-graphics");
+        self.ascii_numbers = graphics == Some(b"ascii")
+            || self.format == Format::Diff && !matches!(graphics, Some(b"utf-8" | b"utf8"));
         let wrap = matches!(
             self.format,
             Format::Text | Format::Diff | Format::Blob | Format::Log
@@ -515,13 +519,47 @@ impl PaneState {
         if self.label == "refs" {
             return self.display_ref_row(i);
         }
-        let text = self
-            .history
-            .as_ref()
-            .map_or(std::borrow::Cow::Borrowed(row.text.as_str()), |history| {
-                history.display(i, &row.text)
-            });
-        let text = clean(&text, self.tab_size);
+        if let Some(history) = &self.history {
+            let mut text = String::new();
+            for column in &self.columns {
+                match column.name.as_slice() {
+                    b"id" => cells::field(
+                        &mut text,
+                        row.oid.as_deref().unwrap_or(
+                            "0000000000000000000000000000000000000000000000000000000000000000",
+                        ),
+                        column.resolve(self.id_width),
+                        false,
+                        "",
+                    ),
+                    b"line-number" => {
+                        let number = i + 1;
+                        let interval = self.number_interval.unwrap_or(5);
+                        let width = column
+                            .resolve(self.rows.len().to_string().len())
+                            .clamp(3, 9);
+                        let number = if number == 1 || number % interval == 0 {
+                            number.to_string()
+                        } else {
+                            String::new()
+                        };
+                        let divider = if self.ascii_numbers { '|' } else { '│' };
+                        use std::fmt::Write as _;
+                        let _ = write!(text, "{number:>width$}{divider} ");
+                    }
+                    _ => history.display(
+                        i,
+                        &row.text,
+                        column,
+                        &mut text,
+                        &self.truncation,
+                        self.history_width,
+                    ),
+                }
+            }
+            return clean(&text, self.tab_size);
+        }
+        let text = clean(&row.text, self.tab_size);
         match &row.oid {
             _ if self.number_interval.is_some() => {
                 let number = i + 1;
@@ -531,7 +569,7 @@ impl PaneState {
                 } else {
                     String::new()
                 };
-                let divider = if self.ascii_ref_numbers { '|' } else { '│' };
+                let divider = if self.ascii_numbers { '|' } else { '│' };
                 format!("{number:>width$}{divider} {}", text)
             }
             _ => text,
@@ -751,6 +789,7 @@ pub(super) struct Browser {
     history_args: Vec<OsString>,
     status_parent: Option<StatusParent>,
     status_cli: bool,
+    status_cli_paths: Option<Vec<OsString>>,
     help: Option<help::Help>,
 }
 
@@ -769,14 +808,8 @@ impl Browser {
         config: Config,
         viewport: Rect,
     ) -> io::Result<Self> {
-        if matches!(launch.stdin, StdinRoute::Raw | StdinRoute::Diff)
-            && context.discover()?.is_none()
-        {
-            return Err(io::Error::other(if launch.stdin == StdinRoute::Raw {
-                "No revisions match the given arguments."
-            } else {
-                "Not a git repository"
-            }));
+        if launch.stdin == StdinRoute::Diff && context.discover()?.is_none() {
+            return Err(io::Error::other("Not a git repository"));
         }
         let launch_args = launch.args.clone();
         let forward = launch.stdin == StdinRoute::Git;
@@ -867,6 +900,7 @@ impl Browser {
             history_args,
             status_parent: None,
             status_cli: launch.view == View::Status,
+            status_cli_paths: None,
             help: None,
         };
         if let Some(kind) = references {
@@ -1252,8 +1286,7 @@ impl Browser {
             return Ok(());
         }
         let width = if self.panes[0].is_some() && (!self.zoom || focus) {
-            let [parent, child] = self.split_areas(self.viewport);
-            child.width.saturating_sub(u16::from(child.x > parent.x))
+            self.split_areas(self.viewport)[1].width
         } else {
             self.viewport.width
         };
@@ -1331,9 +1364,7 @@ impl Browser {
             self.refresh_pane(0)?;
         }
         let areas = self.areas(self.viewport);
-        let width = areas[self.focus]
-            .width
-            .saturating_sub(u16::from(self.focus == 1 && areas[1].x > areas[0].x));
+        let width = areas[self.focus].width;
         let pane = self.panes[self.focus].as_mut().unwrap();
         if matches!(pane.source, Source::Status) {
             return self.refresh_status_view();
@@ -1648,7 +1679,7 @@ impl Browser {
                 area.width > 160
                     || u32::from(area.width) > 4 * u32::from(area.height.saturating_sub(1))
             }
-        };
+        } && area.width >= 3;
         let (total, option, default) = if vertical {
             (area.width, b"split-view-width".as_slice(), 50)
         } else {
@@ -1668,11 +1699,16 @@ impl Browser {
             })
             .unwrap_or((u32::from(total) * default / 100) as u16);
         let child = child.clamp(1, total.saturating_sub(1).max(1));
-        let constraints = [Constraint::Length(total - child), Constraint::Length(child)];
         if vertical {
-            Layout::horizontal(constraints).areas(area)
+            let child = child.max(2);
+            let left = total - child;
+            [
+                Rect::new(area.x, area.y, left, area.height),
+                Rect::new(area.x + left + 1, area.y, child - 1, area.height),
+            ]
         } else {
-            Layout::vertical(constraints).areas(area)
+            Layout::vertical([Constraint::Length(total - child), Constraint::Length(child)])
+                .areas(area)
         }
     }
 
@@ -1693,7 +1729,24 @@ impl Browser {
     }
 
     pub(super) fn render(&self, views: &mut [AppView; 2], frame: &mut Frame<'_>, colors: u32) {
-        for (i, (view, area)) in views.iter_mut().zip(self.areas(frame.area())).enumerate() {
+        let areas = self.areas(frame.area());
+        if !areas[0].is_empty() && !areas[1].is_empty() && areas[1].x > areas[0].right() {
+            let divider = if matches!(
+                self.config.value(b"line-graphics"),
+                Some(b"utf-8" | b"utf8")
+            ) {
+                "│"
+            } else {
+                "|"
+            };
+            let x = areas[0].right();
+            for y in areas[0].y..areas[0].bottom().saturating_sub(1) {
+                frame
+                    .buffer_mut()
+                    .set_string(x, y, divider, ratatui::style::Style::default());
+            }
+        }
+        for (i, (view, area)) in views.iter_mut().zip(areas).enumerate() {
             if let Some(pane) = &self.panes[i]
                 && !area.is_empty()
             {
