@@ -499,6 +499,48 @@ impl Browser {
             self.report(Some("No file to diff".into()));
             return Ok(());
         };
+        self.show_stage_selection(selection, maximize)
+    }
+
+    pub(super) fn show_conflict_diff(&mut self) -> io::Result<bool> {
+        if self
+            .selected_change()
+            .and_then(|selection| selection.change.as_ref())
+            .is_some_and(|change| change.code == b'U')
+        {
+            self.show_stage(true)?;
+            return Ok(true);
+        }
+        let pane = self.panes[self.focus].as_ref().unwrap();
+        if pane.label != "main" || pane.position != 0 || !self.config.enabled(b"show-changes", true)
+        {
+            return Ok(false);
+        }
+        let output = self
+            .context
+            .read_only_command(["ls-files", "--unmerged", "-z"])
+            .output()?;
+        if !output.status.success() || output.stdout.is_empty() {
+            return Ok(false);
+        }
+        self.open_status()?;
+        if self.panes[0]
+            .as_ref()
+            .is_some_and(|pane| pane.status_data.is_some())
+        {
+            self.show_stage_selection(
+                Selection {
+                    group: Group::Unstaged,
+                    change: None,
+                },
+                true,
+            )?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn show_stage_selection(&mut self, selection: Selection, maximize: bool) -> io::Result<()> {
         if self.panes[1]
             .as_ref()
             .is_some_and(|pane| pane.stage.as_ref() == Some(&selection))

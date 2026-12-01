@@ -1,0 +1,25 @@
+script	assertion	owner	difference
+test/diff/editor-test	default.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/editor-test	sub-directory.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/editor-test	sub-directory-diffstat.screen	K01 / screen export	line-number gutter separator │ vs |
+test/diff/editor-test	mnemonic.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/editor-test	noprefix.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/editor-test	default-conflict.screen	K01 / screen export	line-number gutter separator │ vs |
+test/diff/editor-test	noprefix-conflict.screen	K01 / screen export	line-number gutter separator │ vs |
+test/diff/submodule-editor-test	default.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/submodule-editor-test	sub-directory.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/submodule-editor-test	sub-directory-diffstat.screen	K01 / screen export	line-number gutter separator │ vs |
+test/diff/submodule-editor-test	mnemonic.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/submodule-editor-test	noprefix.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/submodule-editor-test	default-conflict.screen	K01 / screen export	line-number gutter separator │ vs |
+test/diff/submodule-editor-test	noprefix-conflict.screen	K01 / screen export	line-number gutter separator │ vs |
+test/diff/submodule-editor-diffstat-test	diff.screen	K01 / screen export	line-number gutter separator and blank-row padding
+test/diff/worktree-editor-test	default.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/worktree-editor-test	sub-directory.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/worktree-editor-test	sub-directory-diffstat.screen	K01 / screen export	line-number gutter separator │ vs |
+test/diff/worktree-editor-test	mnemonic.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/worktree-editor-test	noprefix.screen	K01 / screen export	line-number gutter separator and title padding
+test/diff/worktree-editor-test	default-conflict.screen	K01 / screen export	line-number gutter separator │ vs |
+test/diff/worktree-editor-test	noprefix-conflict.screen	K01 / screen export	line-number gutter separator │ vs |
+test/status/submodule-editor-test	status.screen	K01 / screen export	line-number gutter separator and final % clipped at the split title
+test/status/worktree-editor-test	status.screen	K01 / screen export	line-number gutter separator and final % clipped at the split title
