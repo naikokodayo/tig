@@ -183,6 +183,7 @@ impl Browser {
                 {
                     self.focus = 1;
                     self.zoom = self.panes[0].is_some();
+                    self.linked_oid = None;
                 }
                 return Ok(false);
             }
@@ -811,15 +812,28 @@ impl Browser {
                 if !reference.is_empty() {
                     title.push_str(&format!(" {reference}"));
                 }
-                if !pane.rows.is_empty() {
-                    title.push_str(&format!(
-                        " - {label} {} of {}",
-                        pane.position + 1,
-                        pane.rows.len()
-                    ));
+                let (top, position, total) = if pane.wrap {
+                    let mut top = pane.top_segment;
+                    let mut position = pane.segment;
+                    let mut total = 0;
+                    for row in 0..pane.rows.len() {
+                        let count = pane.parts(row, width).len();
+                        total += count;
+                        if row < pane.top {
+                            top += count;
+                        }
+                        if row < pane.position {
+                            position += count;
+                        }
+                    }
+                    (top, position, total)
+                } else {
+                    (pane.top, pane.position, pane.rows.len())
+                };
+                if total > 0 {
+                    title.push_str(&format!(" - {label} {} of {total}", position + 1));
                 }
-                let percent =
-                    (pane.top + height).min(pane.rows.len()) * 100 / pane.rows.len().max(1);
+                let percent = (top + height).min(total) * 100 / total.max(1);
                 let percent = format!(" {percent}%");
                 let width = usize::from(areas[i].width).saturating_sub(percent.len());
                 let title = title.chars().take(width).collect::<String>();
