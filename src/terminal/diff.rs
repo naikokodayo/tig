@@ -182,8 +182,16 @@ impl Patch {
     }
 
     pub(super) fn origin(&self, row: usize) -> Option<(String, &OsString, usize)> {
+        let mut oid = self.at(row)?.oid.clone()?;
+        let (path, old, line) = self.line_location(row)?;
+        if old {
+            oid.push('^');
+        }
+        Some((oid, path, line))
+    }
+
+    pub(super) fn line_location(&self, row: usize) -> Option<(&OsString, bool, usize)> {
         let commit = self.at(row)?;
-        let mut oid = commit.oid.clone()?;
         let (file, old, number) = if let Ok(index) = commit.stat.binary_search(&row) {
             (commit.files.get(index)?, false, 1)
         } else {
@@ -201,12 +209,11 @@ impl Patch {
             (file, old, number)
         };
         let path = if old {
-            oid.push('^');
             file.old.as_ref()
         } else {
             file.new.as_ref()
         }?;
-        Some((oid, path, number.saturating_sub(1)))
+        Some((path, old, number.saturating_sub(1)))
     }
 }
 

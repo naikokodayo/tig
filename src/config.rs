@@ -20,12 +20,15 @@ pub(crate) struct Config {
     settings: BTreeMap<Vec<u8>, Words>,
     colors: BTreeMap<Vec<u8>, Words>,
     bindings: BTreeMap<Vec<u8>, Vec<Binding>>,
+    generic_unbinds: Vec<(Vec<KeyEvent>, Vec<u8>)>,
+    binding_order: usize,
 }
 
-struct Binding {
+pub(crate) struct Binding {
     spelling: Vec<u8>,
-    keys: Vec<KeyEvent>,
-    request: Words,
+    pub(crate) keys: Vec<KeyEvent>,
+    pub(crate) request: Words,
+    pub(crate) order: usize,
 }
 
 pub(crate) fn home_path(path: &OsStr, cwd: &Path) -> PathBuf {
@@ -188,13 +191,40 @@ impl Config {
                 let Ok(parsed) = parse_keys(keys) else {
                     return false;
                 };
+                if parsed.is_empty() {
+                    return false;
+                }
+                scope.make_ascii_lowercase();
+                if scope == b"branch" {
+                    *scope = b"refs".to_vec();
+                }
+                if request[0].first().is_some_and(u8::is_ascii_alphabetic) {
+                    normalize_option(&mut request[0]);
+                    if request[0] == b"view-branch" {
+                        request[0] = b"view-refs".to_vec();
+                    }
+                }
+                if scope == b"generic" && request[0] == b"none" {
+                    for bindings in self.bindings.values_mut() {
+                        bindings.retain(|binding| binding.keys != parsed);
+                    }
+                    if !self.generic_unbinds.iter().any(|(keys, _)| *keys == parsed) {
+                        self.generic_unbinds.push((parsed.clone(), keys.clone()));
+                    }
+                }
                 let bindings = self.bindings.entry(std::mem::take(scope)).or_default();
-                bindings.retain(|binding| binding.keys != parsed);
-                bindings.push(Binding {
+                self.binding_order += 1;
+                let binding = Binding {
                     spelling: std::mem::take(keys),
                     keys: parsed,
                     request: request.to_vec(),
-                });
+                    order: self.binding_order,
+                };
+                if let Some(current) = bindings.iter_mut().find(|old| old.keys == binding.keys) {
+                    *current = binding;
+                } else {
+                    bindings.push(binding);
+                }
             }
             _ => return false,
         }
@@ -225,7 +255,7 @@ impl Config {
         let mut request = None;
         let mut prefix = false;
         for scope in [scope.as_bytes(), b"generic"] {
-            for binding in self.bindings.get(scope).into_iter().flatten() {
+            for binding in self.bindings_for(scope) {
                 if binding.keys == keys && request.is_none() {
                     request = Some(binding.request.as_slice());
                 }
@@ -233,6 +263,10 @@ impl Config {
             }
         }
         (request, prefix)
+    }
+
+    pub(crate) fn bindings_for(&self, scope: &[u8]) -> &[Binding] {
+        self.bindings.get(scope).map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn style(&self, scope: &str, name: &[u8], text: &str) -> Style {
@@ -296,8 +330,16 @@ impl Config {
             }
             writeln!(out)?;
         }
+        for (_, spelling) in &self.generic_unbinds {
+            write!(out, "bind generic ")?;
+            write_word(&mut out, spelling)?;
+            writeln!(out, " none")?;
+        }
         for (scope, bindings) in &self.bindings {
             for binding in bindings {
+                if scope == b"generic" && binding.request[0] == b"none" {
+                    continue;
+                }
                 write!(out, "bind ")?;
                 for word in [scope, &binding.spelling]
                     .into_iter()
@@ -326,14 +368,14 @@ fn normalize_option(name: &mut [u8]) {
 fn color(value: &[u8]) -> Option<Color> {
     Some(match value {
         b"default" => Color::Reset,
-        b"black" => Color::Black,
-        b"blue" => Color::Blue,
-        b"cyan" => Color::Cyan,
-        b"green" => Color::Green,
-        b"magenta" => Color::Magenta,
-        b"red" => Color::Red,
-        b"white" => Color::White,
-        b"yellow" => Color::Yellow,
+        b"black" => Color::Indexed(0),
+        b"blue" => Color::Indexed(4),
+        b"cyan" => Color::Indexed(6),
+        b"green" => Color::Indexed(2),
+        b"magenta" => Color::Indexed(5),
+        b"red" => Color::Indexed(1),
+        b"white" => Color::Indexed(7),
+        b"yellow" => Color::Indexed(3),
         number => Color::Indexed(
             std::str::from_utf8(number.strip_prefix(b"color").unwrap_or(number))
                 .ok()?
@@ -420,6 +462,7 @@ pub(crate) fn parse_keys(bytes: &[u8]) -> io::Result<Vec<KeyEvent>> {
                 "enter" | "return" => KeyCode::Enter,
                 "esc" | "escape" => KeyCode::Esc,
                 "tab" => KeyCode::Tab,
+                "backtab" | "shifttab" => KeyCode::BackTab,
                 "backspace" | "back" => KeyCode::Backspace,
                 "up" => KeyCode::Up,
                 "down" => KeyCode::Down,
@@ -429,11 +472,21 @@ pub(crate) fn parse_keys(bytes: &[u8]) -> io::Result<Vec<KeyEvent>> {
                 "end" => KeyCode::End,
                 "pgdown" | "pagedown" => KeyCode::PageDown,
                 "pgup" | "pageup" => KeyCode::PageUp,
-                "del" => KeyCode::Delete,
-                "ins" => KeyCode::Insert,
+                "del" | "delete" => KeyCode::Delete,
+                "ins" | "insert" => KeyCode::Insert,
+                "scrollback" | "sback" | "scrollfwd" | "sfwd" => {
+                    modifiers |= KeyModifiers::SHIFT;
+                    if matches!(name, "scrollback" | "sback") {
+                        KeyCode::Up
+                    } else {
+                        KeyCode::Down
+                    }
+                }
                 "space" => KeyCode::Char(' '),
                 "hash" => KeyCode::Char('#'),
                 "lt" | "lessthan" => KeyCode::Char('<'),
+                "singlequote" => KeyCode::Char('\''),
+                "doublequote" => KeyCode::Char('"'),
                 name if name.chars().count() == 1 => KeyCode::Char(name.chars().next().unwrap()),
                 name if name.starts_with('f') => {
                     KeyCode::F(name[1..].parse().map_err(io::Error::other)?)

@@ -45,8 +45,33 @@ impl Context {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         forward_stdin: bool,
     ) -> Command {
-        let mut command = Command::new("git");
-        command.current_dir(&self.cwd).arg("--no-pager").args(args);
+        let mut command = self.git_process(Command::new("git"), forward_stdin);
+        command.args(args);
+        command
+    }
+
+    pub(crate) fn read_only_command(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Command {
+        // Git config can invoke filters and helpers even during a read.
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.args([
+            "-p",
+            r#"(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))"#,
+            "git",
+        ]);
+        let mut command = self.git_process(command, false);
+        command
+            .args(["-c", "core.fsmonitor=false"])
+            .args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1");
+        command
+    }
+
+    fn git_process(&self, mut command: Command, forward_stdin: bool) -> Command {
+        command.current_dir(&self.cwd).arg("--no-pager");
         command.stdin(if forward_stdin {
             Stdio::inherit()
         } else {

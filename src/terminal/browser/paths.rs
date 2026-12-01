@@ -14,6 +14,7 @@ pub(super) struct LayoutState {
     zoom: bool,
     linked_oid: Option<String>,
     previous_detail: Option<PaneState>,
+    status_parent: Option<StatusParent>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -679,7 +680,7 @@ impl Browser {
 
     fn root(&self) -> io::Result<std::path::PathBuf> {
         let repo = self
-            .context
+            .repository_context()
             .discover()?
             .ok_or_else(|| io::Error::other("Not a git repository"))?;
         Ok(repo.work_tree.unwrap_or_else(|| self.context.cwd.clone()))
@@ -698,6 +699,7 @@ impl Browser {
             zoom: self.zoom,
             linked_oid: self.linked_oid.take(),
             previous_detail: self.previous_detail.take(),
+            status_parent: self.status_parent.take(),
         });
         self.focus = 0;
         self.zoom = false;
@@ -712,6 +714,7 @@ impl Browser {
         self.zoom = saved.zoom;
         self.linked_oid = saved.linked_oid;
         self.previous_detail = saved.previous_detail;
+        self.status_parent = saved.status_parent;
         true
     }
 
@@ -822,7 +825,7 @@ impl Browser {
         );
         let command = match &source {
             Source::Git { args, .. } => self.context.command(args, false),
-            Source::Input => unreachable!(),
+            Source::Input | Source::Status => unreachable!(),
         };
         let load = self.start(command)?;
         let pane = self.panes[self.focus].as_mut().unwrap();
@@ -1162,17 +1165,74 @@ impl Browser {
         Ok(true)
     }
 
-    pub(super) fn selected_path(&self) -> Option<(&OsStr, usize)> {
+    pub(in crate::terminal) fn repository_context(&self) -> &Context {
+        &self.context
+    }
+
+    pub(in crate::terminal) fn file_selection(&self) -> Option<FileSelection<'_>> {
+        let pane = self.panes[self.focus].as_ref()?;
+        if let Some(change) = self
+            .selected_change()
+            .and_then(|selection| selection.change.as_ref())
+        {
+            let line = pane
+                .patch
+                .line_location(pane.position)
+                .filter(|(path, old, _)| !old && path.as_os_str() == change.path)
+                .map(|(_, _, line)| line);
+            return Some(FileSelection {
+                path: &change.path,
+                line,
+                revision: None,
+            });
+        }
+        if let Some((revision, path, line)) = pane.patch.origin(pane.position) {
+            return Some(FileSelection {
+                path,
+                line: Some(line),
+                revision: Some(revision.into()),
+            });
+        }
+        if let Some(path) = pane.patch.file_at(pane.position) {
+            return Some(FileSelection {
+                path,
+                line: None,
+                revision: pane.patch.commit_at(pane.position).map(Into::into),
+            });
+        }
+        if let Some((revision, path)) = &pane.blob_origin {
+            return Some(FileSelection {
+                path,
+                line: Some(pane.position),
+                revision: revision.as_deref().map(Into::into),
+            });
+        }
         let entry = self
             .current_entry()
             .filter(|entry| entry.kind == Kind::File)?;
-        let pane = self.panes[self.focus].as_ref()?;
-        let line = if pane.format == Format::Blame {
-            pane.position
-        } else {
-            entry.line
+        let view = pane.paths.as_ref()?;
+        let (path, line, revision) = match pane.format {
+            Format::Tree => (entry.path.as_os_str(), None, view.revision.as_deref()),
+            Format::Grep => (
+                entry.path.as_os_str(),
+                Some(entry.line),
+                entry.rev.as_deref(),
+            ),
+            Format::Blame => (
+                entry.path.as_os_str(),
+                Some(entry.line),
+                entry
+                    .rev
+                    .as_deref()
+                    .filter(|oid| !oid.bytes().all(|byte| byte == b'0')),
+            ),
+            _ => return None,
         };
-        Some((&entry.path, line))
+        Some(FileSelection {
+            path,
+            line,
+            revision: revision.map(Into::into),
+        })
     }
 
     pub(super) fn selected_path_blob(&mut self) -> io::Result<bool> {
