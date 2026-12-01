@@ -203,7 +203,13 @@ impl Browser {
                 return Ok(false);
             }
             b"set" | b"bind" | b"color" => {
-                if !self.config.set(&mut args.to_vec()) {
+                if self.config.set(&mut args.to_vec()) {
+                    if name == b"set"
+                        && let Some(option) = args.get(1)
+                    {
+                        self.refresh_for_setting(option)?;
+                    }
+                } else {
                     self.report(Some("Invalid configuration command".into()));
                 }
                 return Ok(false);
@@ -231,6 +237,7 @@ impl Browser {
                     };
                     self.config
                         .set(&mut [b"set".to_vec(), option.clone(), b"=".to_vec(), value]);
+                    self.refresh_for_setting(option)?;
                 }
                 return Ok(false);
             }
@@ -278,6 +285,27 @@ impl Browser {
         };
         self.key(key, area)?;
         Ok(false)
+    }
+
+    fn refresh_for_setting(&mut self, option: &[u8]) -> io::Result<()> {
+        let pane = self.panes[self.focus].as_ref().unwrap();
+        if matches!(pane.label, "main" | "log")
+            && matches!(pane.source, Source::Git { stdin: false, .. })
+            && (matches!(
+                option,
+                b"commit-order"
+                    | b"mailmap"
+                    | b"main-options"
+                    | b"log-options"
+                    | b"main-view"
+                    | b"log-view"
+                    | b"line-graphics"
+            ) || option.starts_with(b"main-view-")
+                || option.starts_with(b"log-view-"))
+        {
+            self.refresh()?;
+        }
+        Ok(())
     }
 
     pub(in crate::terminal) fn report(&mut self, message: Option<String>) {
