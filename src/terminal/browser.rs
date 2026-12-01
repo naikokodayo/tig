@@ -138,14 +138,19 @@ impl PaneState {
         }
     }
 
-    fn configure_history(&mut self, config: &Config, launch_args: &[OsString]) {
+    fn configure_history(
+        &mut self,
+        context: &Context,
+        config: &Config,
+        launch_args: &[OsString],
+    ) -> io::Result<()> {
         let Source::Git { args, stdin } = &mut self.source else {
-            return;
+            return Ok(());
         };
         let key = match self.format {
             Format::History => b"main-options".as_slice(),
             Format::Log => b"log-options".as_slice(),
-            _ => return,
+            _ => return Ok(()),
         };
         let options = HistoryOptions::from_config(config);
         let input: Vec<_> = config
@@ -156,12 +161,16 @@ impl PaneState {
             .chain(launch_args.iter().cloned())
             .collect();
         if self.format == Format::History {
-            let (history, command) = History::command(options, &input, *stdin);
+            let (mut history, command) = History::command(options, &input, *stdin);
+            if options.refs {
+                history.decorations = references::history_decorations(context, config)?;
+            }
             self.history = Some(history);
             *args = command;
         } else {
             *args = history::log_command(options, &input);
         }
+        Ok(())
     }
 
     fn configure_display(&mut self, config: &Config) {
@@ -657,7 +666,7 @@ impl Browser {
         let focus = usize::from(format == Format::Diff);
         let mut pane = PaneState::new(label, format, source);
         pane.paths = paths::View::initial(format, &launch.args);
-        pane.configure_history(&config, &history_args);
+        pane.configure_history(&context, &config, &history_args)?;
         pane.initial_history = format == Format::History;
         pane.pending_line = launch.initial_line;
         pane.center_diff_selection = format == Format::Diff && launch.initial_line.is_some();
@@ -1029,9 +1038,9 @@ impl Browser {
         } else if matches!(pane.source, Source::Git { stdin: false, .. }) {
             pane.initial_history = false;
             if pane.reference_history_revision.is_some() {
-                pane.configure_reference_history(&self.config);
+                pane.configure_reference_history(&self.context, &self.config)?;
             } else {
-                pane.configure_history(&self.config, &self.history_args);
+                pane.configure_history(&self.context, &self.config, &self.history_args)?;
             }
             if pane.format == Format::Diff {
                 pane.source = reference_diff.unwrap_or_else(|| {
@@ -1091,7 +1100,7 @@ impl Browser {
         if current.format != format {
             let label = if format == Format::Log { "log" } else { "main" };
             let mut pane = PaneState::new(label, format, git_source(&[], Vec::new(), false));
-            pane.configure_history(&self.config, &self.history_args);
+            pane.configure_history(&self.context, &self.config, &self.history_args)?;
             if let Source::Git { args, .. } = &pane.source {
                 pane.command = Some(self.start(self.context.command(args, false))?);
             }
@@ -1404,13 +1413,12 @@ mod tests {
         pane.pending_oid = Some(second.clone());
         pane.pending_line = Some(0);
         pane.batch(
-            format!("{first}\0\0>\0\0Author\0\0immediate\n{second}\0\0>\0\0Author\0\0caf")
-                .as_bytes(),
+            format!("{first}\0\0>\0\0Author\0immediate\n{second}\0\0>\0\0Author\0caf").as_bytes(),
         );
         pane.batch(b"\xc3");
         assert_eq!(pane.selected_oid(), Some(first.as_str()));
         pane.batch(b"\xa9\r");
-        pane.batch(format!("\n{third}\0\0>\0\0Author\0\0").as_bytes());
+        pane.batch(format!("\n{third}\0\0>\0\0Author\0").as_bytes());
         pane.batch(b"\xff");
         assert_eq!(pane.selected_oid(), Some(second.as_str()));
         assert!(pane.rows[1].text.ends_with("café"));
