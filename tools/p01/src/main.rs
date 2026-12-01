@@ -2,9 +2,11 @@
 #[cfg(not(target_os = "macos"))]
 compile_error!("The P01 runner requires macOS");
 
-use std::fs::{self, File};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -409,16 +411,27 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
     }
     let trace = evidence.canonicalize()?.join("git-processes.txt");
     if terminal_case {
-        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("../c02");
+        let driver = std::env::current_exe()?.canonicalize()?;
+        let shim = trace.with_file_name("git");
         let path = std::env::var_os("PATH").unwrap_or_default();
         let real_git = std::env::split_paths(&path)
             .map(|dir| dir.join("git"))
-            .find(|git| git.is_file())
+            .filter_map(|git| git.canonicalize().ok())
+            .find(|git| {
+                git != &driver
+                    && git
+                        .metadata()
+                        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
             .ok_or_else(|| io::Error::other("git not found"))?;
-        let shim_path =
-            std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&path)))
-                .map_err(io::Error::other)?;
+        symlink(driver, &shim)?;
+        File::create(&trace)?;
+        let shim_path = std::env::join_paths(
+            std::iter::once(evidence.canonicalize()?).chain(std::env::split_paths(&path)),
+        )
+        .map_err(io::Error::other)?;
         cmd.env("PATH", shim_path)
+            .env("TIG_C02_SHIM", shim)
             .env("TIG_C02_REAL_GIT", real_git)
             .env("TIG_C02_TRACE", &trace)
             .env(
@@ -671,7 +684,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
         format!("{before:?}\n{after:?}\n"),
     )?;
     let expected_exit = exit.is_some_and(|status| {
-        if active_signal {
+        if scenario == "c02-signal" {
+            status.code() == Some(1)
+        } else if active_signal {
             status.signal() == Some(libc::SIGTERM)
         } else if expected_error.is_empty() {
             status.success()
@@ -778,7 +793,7 @@ fn terminal_steps(
             fs::read_to_string(trace).is_ok_and(|trace| {
                 trace
                     .lines()
-                    .filter(|line| line.split_once(' ').is_some_and(|(_, cmd)| cmd == command))
+                    .filter(|line| line.rsplit_once(' ').is_some_and(|(_, cmd)| cmd == command))
                     .count()
                     == if command == "log" { 2 } else { 3 }
             })
@@ -806,33 +821,50 @@ fn terminal_steps(
 
 fn terminal_processes_gone(trace: &Path, scenario: &str, limit: Duration) -> io::Result<bool> {
     let trace = fs::read_to_string(trace)?;
-    let entries: Vec<(i32, &str)> = trace
+    let entries: Vec<(i32, i32, &str)> = trace
         .lines()
         .map(|line| {
-            let (pid, cmd) = line
-                .split_once(' ')
+            let mut fields = line.splitn(3, ' ');
+            let mut id = || {
+                fields
+                    .next()
+                    .and_then(|id| id.parse::<i32>().ok())
+                    .filter(|&id| id > 1)
+                    .ok_or_else(|| io::Error::other("invalid process trace"))
+            };
+            let (pid, pgid) = (id()?, id()?);
+            let cmd = fields
+                .next()
                 .ok_or_else(|| io::Error::other("invalid process trace"))?;
-            Ok((pid.parse().map_err(io::Error::other)?, cmd))
+            if !matches!(cmd, "log" | "show" | "descendant") || (cmd != "descendant" && pid != pgid)
+            {
+                return Err(io::Error::other("invalid process group in trace"));
+            }
+            Ok((pid, pgid, cmd))
         })
         .collect::<io::Result<_>>()?;
-    let commands: Vec<_> = entries.iter().map(|&(_, cmd)| cmd).collect();
+    let commands: Vec<_> = entries.iter().map(|&(_, _, cmd)| cmd).collect();
     let expected = match scenario {
         "c02-session" => &["log", "show", "show", "log", "show"][..],
         "c02-cancel" => &["log", "show", "descendant", "show", "descendant"],
         _ => &["log", "show", "descendant"],
     };
     let since = Instant::now();
-    let alive =
-        |pid: i32, cmd: &str| unsafe { libc::kill(if cmd == "show" { -pid } else { pid }, 0) == 0 };
+    let alive = |pid: i32| unsafe {
+        libc::kill(pid, 0) == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    };
     loop {
-        if entries.iter().all(|&(pid, cmd)| !alive(pid, cmd)) {
+        if entries
+            .iter()
+            .all(|&(pid, pgid, _)| !alive(pid) && !alive(-pgid))
+        {
             return Ok(commands == expected);
         }
         if since.elapsed() >= limit {
             eprintln!("residual Git fixture processes: {entries:?}");
-            for &(pid, cmd) in &entries {
-                if cmd == "show" && alive(pid, cmd) {
-                    unsafe { libc::kill(-pid, libc::SIGKILL) };
+            for &(_, pgid, cmd) in &entries {
+                if cmd == "show" && alive(-pgid) {
+                    unsafe { libc::kill(-pgid, libc::SIGKILL) };
                 }
             }
             return Ok(false);
@@ -841,8 +873,72 @@ fn terminal_processes_gone(trace: &Path, scenario: &str, limit: Duration) -> io:
     }
 }
 
+fn c02_git_shim(argv0: &OsStr, args: &[OsString]) -> io::Result<()> {
+    let shim = std::env::var_os("TIG_C02_SHIM")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("missing C02 shim context"))?;
+    let trace = shim.with_file_name("git-processes.txt");
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let real_git = std::env::var_os("TIG_C02_REAL_GIT")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("missing C02 Git path"))?;
+    let block = std::env::var("TIG_C02_BLOCK_SHOW").unwrap_or_default();
+    let command = match args {
+        [prefix, command, ..] if prefix == "--no-pager" && command == "log" => "log",
+        [prefix, command, ..] if prefix == "--no-pager" && command == "show" => "show",
+        _ => return Err(io::Error::other("unexpected C02 Git command")),
+    };
+    let pid = std::process::id();
+    let pgid = unsafe { libc::getpgrp() };
+    if !shim.is_absolute()
+        || shim.file_name() != Some(OsStr::new("git"))
+        || (argv0 != "git" && argv0 != shim.as_os_str())
+        || shim.canonicalize()? != exe
+        || std::env::var_os("TIG_C02_TRACE").as_deref() != Some(trace.as_os_str())
+        || !real_git.is_absolute()
+        || real_git.canonicalize()? == exe
+        || !matches!(block.as_str(), "0" | "1")
+        || pgid as u32 != pid
+    {
+        return Err(io::Error::other("invalid C02 shim context"));
+    }
+    let mut trace = OpenOptions::new().append(true).open(trace)?;
+    trace.write_all(format!("{pid} {pgid} {command}\n").as_bytes())?;
+    let mut git = Command::new(real_git);
+    git.args(args);
+    if command != "show" || block == "0" {
+        return Err(git.exec());
+    }
+    let mut descendant = Command::new("/bin/sleep").arg("30").spawn()?;
+    let result = (|| {
+        let child = descendant.id();
+        let group = unsafe { libc::getpgid(child as libc::pid_t) };
+        if group != pgid {
+            return Err(io::Error::other("unexpected C02 descendant group"));
+        }
+        trace.write_all(format!("{child} {group} descendant\n").as_bytes())?;
+        git.status()
+    })();
+    if !result.as_ref().is_ok_and(ExitStatus::success) {
+        let _ = descendant.kill();
+    }
+    let waited = descendant.wait();
+    let status = result?;
+    let status = if status.success() { waited? } else { status };
+    std::process::exit(
+        status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+    );
+}
+
 fn main() -> io::Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args = std::env::args_os();
+    let argv0 = args.next().unwrap_or_default();
+    let args: Vec<_> = args.collect();
+    if Path::new(&argv0).file_name() == Some(OsStr::new("git")) {
+        return c02_git_shim(&argv0, &args);
+    }
     if args.first().is_some_and(|arg| arg == "--supervise") {
         return supervise(&args[1..]);
     }

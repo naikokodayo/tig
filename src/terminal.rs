@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod browser;
+mod history;
 mod script;
 mod view;
 
@@ -218,6 +219,10 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<()> {
         if signal != 0 {
             screen.leave()?;
             drop(app);
+            if signal == SIGTERM {
+                // The upstream terminal exits with status 1 after SIGTERM.
+                std::process::exit(libc::EXIT_FAILURE);
+            }
             return low_level::emulate_default_handler(signal);
         }
         if stop.swap(0, Ordering::Relaxed) != 0 {

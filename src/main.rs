@@ -5,6 +5,7 @@ compile_error!("tig requires Apple Silicon macOS");
 mod cli;
 mod config;
 mod git;
+mod graph;
 mod terminal;
 
 use std::{
