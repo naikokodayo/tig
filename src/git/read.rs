@@ -66,15 +66,38 @@ impl ReadProcess {
         events: SyncSender<ReadEvent>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Self> {
+        Self::spawn_inner(request_id, &mut command, None, false, events, wake)
+    }
+
+    pub fn spawn_filtered(
+        request_id: u64,
+        command: Option<Command>,
+        mut filter: Command,
+        events: SyncSender<ReadEvent>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> io::Result<Self> {
+        let producer = if let Some(mut command) = command {
+            let mut producer = ReadChild(Some(spawn_child(&mut command, false)?));
+            let input = producer.0.as_mut().unwrap().stdout.take().unwrap();
+            filter.stdin(Stdio::from(input));
+            Some(producer)
+        } else {
+            None
+        };
+        Self::spawn_inner(request_id, &mut filter, producer, true, events, wake)
+    }
+
+    fn spawn_inner(
+        request_id: u64,
+        command: &mut Command,
+        producer: Option<ReadChild>,
+        isolate: bool,
+        events: SyncSender<ReadEvent>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> io::Result<Self> {
         let (cancel, stop) = UnixStream::pair()?;
         cancel.set_nonblocking(true)?;
-        let child = ReadChild(Some(
-            command
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .process_group(0)
-                .spawn()?,
-        ));
+        let child = ReadChild(Some(spawn_child(command, isolate)?));
         let worker = thread::Builder::new()
             .name("tig-git-read".into())
             .spawn(move || {
@@ -95,7 +118,7 @@ impl ReadProcess {
                     }
                     false
                 };
-                let result = read_child(child, &cancel, &send);
+                let result = read_child(child, producer, &cancel, &send);
                 match result {
                     Ok(Some(status)) => {
                         send(ReadEventKind::Finished(status));
@@ -137,6 +160,27 @@ fn cancelled(mut stream: &UnixStream) -> bool {
     }
 }
 
+fn spawn_child(command: &mut Command, isolate: bool) -> io::Result<Child> {
+    if isolate {
+        // SAFETY: setsid is async-signal-safe and detaches the filter from Tig's terminal.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    } else {
+        command.process_group(0);
+    }
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
 struct ReadChild(Option<Child>);
 
 impl Drop for ReadChild {
@@ -151,19 +195,31 @@ impl Drop for ReadChild {
 
 fn read_child(
     mut child: ReadChild,
+    mut producer: Option<ReadChild>,
     cancel: &UnixStream,
     send: &impl Fn(ReadEventKind) -> bool,
 ) -> io::Result<Option<OutputStatus>> {
     let process = child.0.as_mut().unwrap();
     let mut stdout = process.stdout.take();
     let mut stderr = process.stderr.take();
+    let mut producer_stderr = producer
+        .as_mut()
+        .and_then(|child| child.0.as_mut()?.stderr.take());
     let mut errors = Vec::new();
     let mut bytes = [0; 64 * 1024];
 
     loop {
         let pipes_closed = stdout.is_none() && stderr.is_none();
-        if pipes_closed && let Some(status) = process.try_wait()? {
+        if pipes_closed && let Some(mut status) = process.try_wait()? {
             child.0 = None;
+            if let Some(upstream) = &mut producer
+                && let Some(result) = upstream.0.as_mut().unwrap().try_wait()?
+            {
+                upstream.0 = None;
+                if status.success() && !result.success() {
+                    status = result;
+                }
+            }
             return Ok(Some(OutputStatus {
                 status,
                 stderr: errors,
@@ -173,6 +229,7 @@ fn read_child(
             cancel.as_raw_fd(),
             stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd),
             stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            producer_stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
         ]
         .map(|fd| libc::pollfd {
             fd,
@@ -202,6 +259,12 @@ fn read_child(
                 0 => stdout = None,
                 count if !send(ReadEventKind::Batch(bytes[..count].to_vec())) => return Ok(None),
                 _ => {}
+            }
+        }
+        if descriptors[3].revents != 0 {
+            match read(producer_stderr.as_mut().unwrap(), &mut bytes)? {
+                0 => producer_stderr = None,
+                count => errors.extend_from_slice(&bytes[..count]),
             }
         }
         if descriptors[2].revents != 0 {

@@ -469,7 +469,10 @@ impl Browser {
             || pane.label == "stage" && matches!(option, b"diff-context" | b"diff-options")
             || pane.format == Format::Diff
                 && matches!(pane.source, Source::Git { stdin: false, .. })
-                && matches!(option, b"diff-context" | b"diff-options" | b"mailmap")
+                && matches!(
+                    option,
+                    b"diff-context" | b"diff-options" | b"mailmap" | b"diff-highlight"
+                )
         {
             self.refresh()?;
         } else if matches!(pane.label, "main" | "log")
