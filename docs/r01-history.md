@@ -63,3 +63,22 @@ cargo197="$(rustup which --toolchain 1.97.0 cargo)"
 - Rust 1.97 arm64 离线锁定 release 构建通过，30 条生产单测通过。真实 PTY 中，两侧冻结 `tigrc/width` 54/54、`tigrc/truncation` 14/14。8 份主历史宽度屏幕逐字节相同。七项状态脚本两侧均通过 33/33。此前 36 条断言和 5 条引用回归均通过，comment/search 九份屏幕与固定 C 逐字节相同，原图断言 23/23。
 - 剩余六项重测为 `main/all-arg` 5/5、`main/branch-var` 2/3、`main/boundary` 1/1、`main/mailmap` 1/2、`main/merge` 1/1、`main/no-matching-commmits` 1/2。固定 C 全部通过。合成未暂存行和 Git 边界同时匹配。剩余差异是外部命令的选中分支、diff 的 describe 附注和未知修订的 stderr。
 - 真实 PTY 验证首条在 Git 退出前绘制、十万提交完整尾跳、定时刷新、进程回收及终端恢复。原始记录位于 `/tmp/tig-r01-unified.7ERdX5Oj`。arm64 `tig` SHA-256 为 `6d446eef46e97b8892e2228f78425132f3714574f6408fbe8b42e3beacde9392`。ASan 专属图脚本由原框架跳过，本轮为功能复验。
+
+## 主历史导航和动态分栏复跑
+
+在 Apple Silicon、macOS 26.6（25G5057c）和 Apple Git 2.50.1 上，以 `35d726ff73a84c812a4c42f405ecc295f1feaddc` 为 Rust 改动前基线，以 `d0e095978f15f90f273cb3dc7c496d65d290afe6` 为 C 行为基准。原测试树为 `ad43550d792f22dc2ecd3d5725b01ebb2b024fae`。两侧使用相同的冻结脚本、独立 HOME 和隔离 Git 夹具，经 macOS `script` 调用上游 `make -k SYSTEM_TIG=1 -o test/tools/test-graph`。设定 Git 初始分支为 `master`，使现场 Git 保持合并测试夹具预期的初始分支。
+
+- `main/goto` 从 1/8 到 8/8。覆盖合成未暂存行、ref 跳转、第一父提交、返回及目标不在可见历史时保留当前行。
+- `main/jump-ends` 从 5/8 到 8/8。验证首行、末行居中后的空白行和标题、两个超界行号。
+- `main/merge-navigation` 从 2/3 到 3/3。比较双向合并搜索和 wrap 配置切换后，外部命令收到的五个提交值。
+- `main/start-on-line` 从 0/1 到 1/1。验证 `+42` 的启动选中项、视口和标题。
+- `main/view-split` 从 0/4 到 4/4，`regressions/github-434` 从 1/3 到 3/3。覆盖父子窗格切换、宽度与高度相对调整、详情跟随，以及仅向现有 refs 行补充版本描述。
+- `main/branch-var` 从 2/3 到 3/3。四次外部执行分别收到当前提交的本地分支名。`main/merge` 两侧均为 1/1。
+- `main/filter-args` 单独在不注入 EOF 按键的 PTY 复跑。C、改动前 Rust 和交付 Rust 的屏幕逐字节相同，均选第 1/25 条。Rust 的 trace 项仍返回失败，接点在独立的 Git argv 兼容工作。
+- 另用 PTY 比较 `+3 --merge` 的合成行、短和完整 OID、超界行号及缺失 ref。五次屏幕逐字节相同，合成行传给外部命令的 `%(commit)` 均为 40 个零。
+
+使用标准 Rust 1.97.0，构建和单测命令均带 `--offline --locked --release --target aarch64-apple-darwin`，通过 32 条单测。生产二进制通过 W02 的七个 PTY 场景。使用 P04 固定配置和干净的 100,000 提交夹具，同一驱动通过 `large-history` 和 `large-split`，分别到达历史末行和详情补丁末行，并核对终端恢复。
+
+C02 的三个 PTY 场景使用 `set show-changes = no` 隔离焦点、取消、进程组回收和信号恢复，均通过。原 C02 shim 在默认开启合成本地行时拒绝仓库发现的只读 `rev-parse`，改动前二进制也可复现。覆盖默认配置的最小后续接点是为 C02 shim 转发仓库发现与 status 查询，同时继续只对 `log`、`show` 及其后代做进程组断言。
+
+原始证据位于 `/tmp/tig-navigation.alG1GU`。其中 `replay.sh`、`frozen.log`、`fixed.log`、`deliver.log` 保存原脚本命令与差分，`extra/` 保存增补 PTY 断言，`pty-results.tsv` 和对应场景目录保存终端验收结果。
