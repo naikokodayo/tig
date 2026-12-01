@@ -1,6 +1,6 @@
 # macOS 发布入口
 
-从仓库根目录按 [安装说明](../INSTALL.adoc) 用 Rust 和 Cargo 1.97.0、`Cargo.lock` 安装 `tig`。Cargo 的可执行文件安装目录只添加 `tig`。仓库内的 `test-graph` 是配对验收工具，单独构建。
+从仓库根目录按 [安装说明](../INSTALL.adoc) 用 Rust 和 Cargo 1.97.0、`Cargo.lock` 安装 `tig` 和 `tig-pick`。仓库内的 `test-graph` 是配对验收工具，单独构建。
 
 GitHub Actions 的 `macos-26` 是标准 arm64 runner。工作流再次检查 `uname -m`，运行锁定的 release 单测，检查安装的 Mach-O 架构和版本，再用安装产物与专用 Rust 图工具执行 K02 配对。配对失败会使候选任务失败，日志和逐脚本结果作为产物保留。 [GitHub 托管 runner 列表](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
@@ -23,7 +23,7 @@ tig_cargo="$(rustup which --toolchain 1.97.0 cargo)"
 export RUSTC="$(rustup which --toolchain 1.97.0 rustc)"
 export CARGO_TARGET_DIR="$tig_probe/target"
 "$tig_cargo" test --locked --release
-"$tig_cargo" install --locked --path . --bin tig --root "$tig_probe/install"
+"$tig_cargo" install --locked --path . --bin tig --bin tig-pick --root "$tig_probe/install"
 test ! -e "$tig_probe/install/bin/test-graph"
 file "$tig_probe/install/bin/tig"
 lipo -archs "$tig_probe/install/bin/tig"
@@ -67,8 +67,9 @@ otool -L "$tig_probe/install/bin/tig"
 卸载时指定安装时用的根目录和二进制。本机在第二个隔离根目录验证了安装清单只有 `tig`，卸载后文件消失且安装清单为空。
 
 ```sh
-"$tig_cargo" uninstall --root "$tig_probe/install" --bin tig tig
+"$tig_cargo" uninstall --root "$tig_probe/install" --bin tig --bin tig-pick tig
 test ! -e "$tig_probe/install/bin/tig"
+test ! -e "$tig_probe/install/bin/tig-pick"
 ```
 
 ## 本机 K02 配对结果
@@ -82,7 +83,7 @@ test ! -e "$tig_probe/install/bin/tig"
 - 根 Makefile、Autoconf、旧安装/发布脚本、AppVeyor、Snap、RPM 和 Cygport 入口由固定历史提供。原 `test/` 树也从归档提供。镜像浅克隆时，CI 按完整 SHA 获取并检查 `FETCH_HEAD`，再由 K02 归档相同提交。
 - Rust 配置校验和帮助共用[内置数据](../src/config/builtin.rs)，默认选项和按键继续由 [`tigrc`](../tigrc) 提供。内置数据沿用 Jonas Fonseca 的版权与 GPL-2.0-or-later。原 C 声明从冻结归档查阅，当前 Cargo 包直接携带 Rust 数据和 `tigrc`。
 - 保留 [手册](../doc/manual.adoc)、[命令参考](../doc/tig.1.adoc)、[配置参考](../doc/tigrc.5.adoc) 和[内置默认配置](../tigrc)。Cargo 安装二进制，手册源和站点索引留在源码包。需格式化的上游手册可在冻结归档内使用原 `make doc-man`（AsciiDoc 与 xmlto）。后续自动安装当前手册时应接入独立的文档构建与安装步骤。
-- 保留 [Bash 补全](../contrib/tig-completion.bash)、[Zsh 补全](../contrib/tig-completion.zsh)、[tig-pick](../contrib/tig-pick) 和 [contrib 配置示例](../contrib/)。补全接入对应 shell，配置通过 `TIGRC_USER` 或 `source` 加载。`tig-pick` 通过 PATH 上的 Tig 绑定 Enter，原脚本从交换过的 stderr 捕获提交 ID。此候选把 ID 显示于控制终端，脚本 stdout 为空并退出 1。后续需要给包装器接入可捕获的选择结果，保留终端恢复和 stdout 的纯提交 ID 契约。可选的 `diff-highlight` 来自 Git 附带的脚本或用户指定程序；它由 Rust 预览入口调用。Cargo 不自动安装这些可选文件。
+- 保留 [Bash 补全](../contrib/tig-completion.bash)、[Zsh 补全](../contrib/tig-completion.zsh) 和 [contrib 配置示例](../contrib/)。补全接入对应 shell，配置通过 `TIGRC_USER` 或 `source` 加载。Cargo 可同时安装 `tig` 和 `tig-pick`，选择器的 [配对证据](tig-pick.md) 覆盖 stdout、取消与终端恢复。仓库里的 [兼容入口](../contrib/tig-pick) 继续从 PATH 调用 Tig。可选的 `diff-highlight` 来自 Git 附带的脚本或用户指定程序；它由 Rust 预览入口调用。
 - 最终集成功能、完整 K02、正式性能及目标系统的发布门仍按迁移计划验收。Apple SDK 的 `LC_BUILD_VERSION.minos` 只记录链接器部署标记。
 
 

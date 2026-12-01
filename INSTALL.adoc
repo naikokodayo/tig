@@ -8,13 +8,14 @@ rustup. Run the following from the root of the Tig checkout.
 rustup toolchain install 1.97.0 --profile minimal
 tig_cargo="$(rustup which --toolchain 1.97.0 cargo)"
 RUSTC="$(rustup which --toolchain 1.97.0 rustc)" \
-  "$tig_cargo" install --locked --path . --bin tig
+  "$tig_cargo" install --locked --path . --bin tig --bin tig-pick
 "$tig_cargo" install --list
 ----
 
-Cargo installs the `tig` executable under `bin` in its install root, normally
-`~/.cargo/bin/tig`. Put that directory on PATH, then run `tig --version` and
-`tig` in a Git repository. Cargo installs only the executable. The checkout includes the
+Cargo installs `tig` and `tig-pick` under `bin` in its install root, normally
+`~/.cargo/bin`. Put that directory on PATH, then run `tig --version` and
+`tig` in a Git repository. Use `tig-pick` and press Enter in the main view
+to print the selected commit ID. The checkout includes the
 link:doc/manual.adoc[upstream manual], link:doc/tig.1.adoc[command reference],
 link:doc/tigrc.5.adoc[configuration reference], and link:tigrc[default tigrc].
 Use the references alongside `tig --help` and the in-app help. See the
@@ -29,12 +30,12 @@ With an explicit install root, use the same root for both commands.
 ----
 tig_root="$(mktemp -d /tmp/tig-install.XXXXXX)"
 RUSTC="$(rustup which --toolchain 1.97.0 rustc)" \
-  "$tig_cargo" install --locked --path . --bin tig --root "$tig_root"
+  "$tig_cargo" install --locked --path . --bin tig --bin tig-pick --root "$tig_root"
 "$tig_root/bin/tig" --version
-"$tig_cargo" uninstall --root "$tig_root" --bin tig tig
+"$tig_cargo" uninstall --root "$tig_root" --bin tig --bin tig-pick tig
 ----
 
-For a default-root installation, run `"$tig_cargo" uninstall --bin tig tig`.
+For a default-root installation, run `"$tig_cargo" uninstall --bin tig --bin tig-pick tig`.
 
 == Runtime requirements
 

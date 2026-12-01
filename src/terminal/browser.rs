@@ -788,6 +788,7 @@ pub(super) struct Browser {
     search_regex: Option<regex::Regex>,
     prompt_history: prompt_history::History,
     pub(super) external: Option<External>,
+    pub(super) picked: Option<String>,
     history_args: Vec<OsString>,
     status_parent: Option<StatusParent>,
     status_cli: bool,
@@ -901,6 +902,7 @@ impl Browser {
             search_regex: None,
             prompt_history,
             external: None,
+            picked: None,
             history_args,
             status_parent: None,
             status_cli: launch.view == View::Status,
@@ -1113,6 +1115,11 @@ impl Browser {
                     {
                         pane.status = Some(output.to_string());
                     } else if !output.status.success() {
+                        if self.config.pick && pane.initial_history && pane.rows.is_empty() {
+                            return Err(io::Error::other(
+                                "No revisions match the given arguments.",
+                            ));
+                        }
                         return Err(io::Error::other(output));
                     }
                     if output.status.success()
