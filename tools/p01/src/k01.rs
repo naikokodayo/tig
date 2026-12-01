@@ -131,7 +131,7 @@ fn probe(
                 Color::Default
             };
             color == Some(expected)
-                && first.contains("界e\u{301}🚑   X")
+                && first.contains("界e\u{301}🚑      X")
                 && first.contains("control [2J end")
                 && session
                     .transcript

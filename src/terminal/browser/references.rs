@@ -361,6 +361,8 @@ pub(super) struct References {
     args: Vec<OsString>,
     title: String,
     entries: Vec<Entry>,
+    name_width: usize,
+    author_width: usize,
 }
 
 impl References {
@@ -468,11 +470,24 @@ impl References {
                     .collect(),
             )
         };
+        let name_width = entries
+            .iter()
+            .map(|entry| cells::width(&entry.name))
+            .max()
+            .unwrap_or(0)
+            .max(cells::width(&title));
+        let author_width = entries
+            .iter()
+            .map(|entry| cells::width(&entry.author))
+            .max()
+            .unwrap_or(0);
         Ok(Self {
             kind,
             args,
             title,
             entries,
+            name_width,
+            author_width,
         })
     }
 
@@ -555,6 +570,59 @@ impl References {
 }
 
 impl PaneState {
+    pub(super) fn display_ref_row(&self, row: usize) -> String {
+        let view = self.references.as_ref().unwrap();
+        let entry = view.selected(row);
+        let mut out = String::new();
+        for column in &self.columns {
+            let (text, natural) = match column.name.as_slice() {
+                b"id" => (entry.map_or("", |entry| entry.oid.as_ref()), self.id_width),
+                b"date" => (entry.map_or("", |entry| entry.date.as_str()), 22),
+                b"author" => {
+                    let author = entry.map_or("", |entry| entry.author.as_str());
+                    cells::author(
+                        &clean(author, self.tab_size),
+                        column,
+                        view.author_width,
+                        &mut out,
+                        &self.truncation,
+                    );
+                    continue;
+                }
+                b"ref" => (
+                    entry.map_or(view.title.as_str(), |entry| entry.name.as_str()),
+                    view.name_width,
+                ),
+                b"line-number" => {
+                    self.path_line_number(
+                        &mut out,
+                        row + 1,
+                        column.resolve(self.rows.len().to_string().len()),
+                    );
+                    continue;
+                }
+                b"commit-title" => {
+                    if let Some(entry) = entry {
+                        out.push_str(&clean(&entry.subject, self.tab_size));
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            cells::field(
+                &mut out,
+                &clean(text, self.tab_size),
+                column.resolve(natural),
+                false,
+                "",
+            );
+            if entry.is_none() && column.name == b"ref" {
+                break;
+            }
+        }
+        out.trim_end().to_owned()
+    }
+
     pub(super) fn configure_reference_history(
         &mut self,
         context: &Context,

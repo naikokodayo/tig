@@ -33,3 +33,16 @@ CARGO_TARGET_DIR=/tmp/tig-k01-driver rustup run 1.97.0 cargo build --locked \
 - 合计 C 通过 21 条断言。Rust 通过 18 条，失败 3 条。冻结脚本和原断言均保留。K02 的全量配对验收仍待集成复跑。
 
 应用单测 18 条、驱动单测 8 条及 C03 PTY 冒烟复验均通过。配对 PTY 与 C03 证据位于 `/tmp/tig-k01-final.cUvUAU`。冻结脚本日志位于 `/tmp/tig-k01-replay.5NLOZI/c` 和 `/tmp/tig-k01-final-replay.Z8s8S4`。原字节路径和合成高亮实验分别位于 `/tmp/tig-k01-path.8yYvQi/final-interactive` 与 `/tmp/tig-k01-highlight.ab6roj`。
+
+## C03 合入后的复验
+
+以 `a2313325c5817227f179768e1a90b7326a5046a6` 为生产基线。更新后的 Rust 产物 SHA-256 为 `64b5ece309daa79635ece43618d43111207d01f88986b15f231e3a01e26b16db`。普通行按字节偏移展开 tab。含 tab 的 blob 和 pager 先按字素簇与显示单元划分折行，再按每个显示片段的字节偏移展开并裁剪，复现 C 屏幕的右边界。原始行数据仍可用于导航。
+
+tree、grep 和 refs 读取 C03 的列顺序、显示状态、`width` 和 `maxwidth`。文件名在进入下一列前按显示单元裁剪并使用 `truncation-delimiter`。tree 的 ID 列取最近修改条目的提交，与用于打开对象的 ID 各自保留。
+
+- `test/tigrc/width-test` 的 C 侧通过 54 条。Rust 通过 46 条，其中 tree、grep 和 refs 的 38 条全部通过。8 条失败均为主历史屏幕，留给 R01。
+- `test/tigrc/truncation-test`、`test/tigrc/tab-size-test` 和 `test/blob/wrap-lines-test` 两侧分别通过 14、8 和 1 条。Cyrillic blob 的第四行在 tab 处显示 7 个空格，第四、五行的边界与冻结屏幕一致。
+- Rust 通过 tree 的 `chdir`、`default`、`file-name`、`recurse`，refs 的 `branch-checkout`、`branch-tag`、`branch-var`、`default`、`refresh`、`replace`、`start-on-line`、`worktree`，以及 grep 的 `default`、`refspec`、`start-on-line`。上述 15 个脚本共通过 52 条冻结断言。
+- Rust 单测 29 条、C03 冒烟和 K01 的 8 个配对真实 PTY 会话通过。24 列 PTY 的 `界é🚑` 行现在与 C 一样在 tab 处扩展 6 个空格。窄窗末行选择、色深和 termios 恢复通过。
+
+沿用上文构建和冻结脚本命令。证据目录为 `/tmp/tig-k01-follow.um1XtT`，其中 `c` 与 `delivery` 保存冻结脚本结果，`delivery-pty` 保存屏幕与原始 PTY 字节。原脚本和断言未修改。
