@@ -184,7 +184,10 @@ impl Config {
         let mut lineno = 0;
         for part in bytes.split_inclusive(|&byte| byte == b'\n') {
             lineno += 1;
-            if let Some(part) = part.strip_suffix(b"\\\n") {
+            if let Some(part) = part
+                .strip_suffix(b"\\\n")
+                .or_else(|| part.strip_suffix(b"\\\r\n"))
+            {
                 line.extend_from_slice(part);
                 line.extend_from_slice(b"  ");
                 continue;
@@ -694,6 +697,28 @@ pub(crate) fn expand(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_config_continues_lines_with_lf_or_crlf() {
+        let lf = include_str!("../tigrc").replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        let origin = Path::new("<built-in>");
+        let cwd = Path::new(".");
+        let mut expected = Config::default();
+        let mut windows = Config::default();
+        assert!(!expected.read(lf.as_bytes(), origin, cwd, 0));
+        assert!(!windows.read(crlf.as_bytes(), origin, cwd, 0));
+        let colors = windows.values(b"git-colors");
+        assert_eq!(colors, expected.values(b"git-colors"));
+        assert_eq!(
+            colors.first().map(Vec::as_slice),
+            Some(&b"branch.current=main-head"[..])
+        );
+        assert_eq!(
+            colors.last().map(Vec::as_slice),
+            Some(&b"status.untracked=stat-untracked"[..])
+        );
+    }
 
     #[test]
     fn option_updates_preserve_argument_bytes_and_column_precedence() -> io::Result<()> {
