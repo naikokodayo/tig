@@ -204,14 +204,6 @@ fn drain(mut reader: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
     receive
 }
 
-fn contains_pager_row(screen: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(screen);
-    // The wide cell may be followed by a cursor move before the next drawn cell.
-    ["pager", "界", "row"]
-        .iter()
-        .all(|fragment| text.contains(fragment))
-}
-
 fn open_console() -> io::Result<(Console, io::PipeWriter, Receiver<Vec<u8>>)> {
     let (input, keyboard) = pipe()?;
     let (screen, output) = pipe()?;
@@ -265,14 +257,14 @@ fn pager_with_key(key: &[u8], expected_exit: u32) -> io::Result<()> {
 
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut seen = Vec::new();
-    while !contains_pager_row(&seen) && Instant::now() < deadline {
+    while !screen_text(&seen).contains("pager 界 row") && Instant::now() < deadline {
         match screen.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(chunk) => seen.extend(chunk),
             Err(_) => break,
         }
     }
     assert!(
-        contains_pager_row(&seen),
+        screen_text(&seen).contains("pager 界 row"),
         "screen: {:?}, redirected diagnostics: {:?}",
         String::from_utf8_lossy(&seen),
         log.try_iter().flatten().collect::<Vec<_>>()
@@ -412,54 +404,28 @@ fn snapshot(root: &Path) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
     Ok(result)
 }
 
-fn screen_text(mut bytes: &[u8]) -> String {
-    let mut text = Vec::with_capacity(bytes.len());
-    while let Some((&byte, rest)) = bytes.split_first() {
-        bytes = rest;
-        if byte != 0x1b {
-            text.push(byte);
-        } else if let Some(csi) = bytes.strip_prefix(b"[") {
-            let Some(end) = csi.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
-                break;
-            };
-            match csi[end] {
-                b'C' => {
-                    let columns = std::str::from_utf8(&csi[..end])
-                        .ok()
-                        .and_then(|text| text.parse::<usize>().ok())
-                        .unwrap_or(1)
-                        .clamp(1, 80);
-                    text.extend(std::iter::repeat_n(b' ', columns));
-                }
-                b'm' => {}
-                _ => text.push(b'\n'),
-            }
-            bytes = &csi[end + 1..];
-        } else if let Some(osc) = bytes.strip_prefix(b"]") {
-            let Some(end) = osc.iter().position(|&byte| byte == 7) else {
-                break;
-            };
-            bytes = &osc[end + 1..];
-        }
-    }
-    String::from_utf8_lossy(&text).into_owned()
+fn screen_text(bytes: &[u8]) -> String {
+    let mut parser = vt100::Parser::new(24, 80, 0);
+    parser.process(bytes);
+    parser.screen().contents()
 }
 
 #[test]
-fn screen_wait_matches_conpty_cursor_forward_spaces() {
+fn screen_wait_reconstructs_conpty_redraws() {
     assert!(
-        screen_text(b"\x1b[1;11Hindex.lock\x1b[1Calready\x1b[1Cexists\x1b[m")
+        screen_text(b"\x1b[1;11Hindex.lock\x1b[1Calready\x1b[1Cexists")
             .contains("index.lock already exists")
     );
     assert!(
         !screen_text(b"index.lock\x1b[2;1Halready exists").contains("index.lock already exists")
     );
+    assert!(screen_text(b"\x1b[2;1H+TIG-STDIN-P\x1b[2;13HATCH").contains("TIG-STDIN-PATCH"));
+    assert!(screen_text("pager 界 r\x1b[1;11How".as_bytes()).contains("pager 界 row"));
 }
 
 fn wait_screen(screen: &Receiver<Vec<u8>>, seen: &mut Vec<u8>, expected: &str) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !String::from_utf8_lossy(seen).contains(expected) && !screen_text(seen).contains(expected)
-    {
+    while !screen_text(seen).contains(expected) {
         let chunk = screen
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|error| {
@@ -815,8 +781,7 @@ fn status_index_updates_and_native_editor_on_isolated_worktree() -> io::Result<(
         .share_mode(FILE_SHARE_READ)
         .open(&index)?;
     status_action(root, &git, b'u', &[], |screen, seen| {
-        // ConPTY may split the start of this notification across redraws.
-        wait_screen(screen, seen, "Git index:")
+        wait_screen(screen, seen, "Could not replace Git index")
     })?;
     drop(reader);
     assert_eq!(fs::read(&index)?, staged_bytes);
