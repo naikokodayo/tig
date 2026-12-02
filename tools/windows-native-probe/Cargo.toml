@@ -1,0 +1,20 @@
+[package]
+name = "tig-windows-native-probe"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "GPL-3.0-or-later"
+
+[features]
+default = ["renderer"]
+renderer = ["dep:nsh-core", "dep:nsh-platform-tui", "dep:ratatui", "dep:crossterm"]
+
+[dependencies]
+nsh-core = { version = "=0.7.2", default-features = false, optional = true }
+nsh-platform-tui = { version = "=0.7.2", default-features = false, optional = true }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
+crossterm = { version = "=0.29.0", default-features = false, features = ["use-dev-tty"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_System_Console"] }

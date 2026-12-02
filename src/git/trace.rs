@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+use crate::platform::OsStrExt;
+#[cfg(unix)]
+use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
 use std::{
-    ffi::OsStr,
     fs::OpenOptions,
     io::{self, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-    },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output},
     sync::{Mutex, OnceLock},
@@ -27,7 +25,18 @@ pub(crate) fn enabled() -> bool {
 
 fn argv(command: &Command) -> Option<Vec<u8>> {
     let mut args = command.get_args();
+    #[cfg(windows)]
+    let launcher = command
+        .get_args()
+        .next()
+        .is_some_and(|arg| arg == crate::platform::windows::git::LAUNCH);
+    #[cfg(unix)]
+    let launcher = false;
     let program = match command.get_program().as_bytes() {
+        _ if launcher => {
+            args.next();
+            std::ffi::OsStr::new("git.exe")
+        }
         b"/usr/bin/sandbox-exec" => {
             // Skip the launcher and its profile. Record the actual Git argv.
             if args.next()? != "-p" {
@@ -42,7 +51,12 @@ fn argv(command: &Command) -> Option<Vec<u8>> {
         }
         _ => command.get_program(),
     };
-    if Path::new(program).file_name()? != OsStr::new("git") {
+    let name = Path::new(program).file_name()?;
+    #[cfg(unix)]
+    let git = name == "git";
+    #[cfg(windows)]
+    let git = name.eq_ignore_ascii_case("git.exe");
+    if !git {
         return None;
     }
     let mut row = Vec::new();
@@ -60,6 +74,7 @@ fn append(bytes: &[u8]) {
         return;
     }
     let Ok(_guard) = APPEND.lock() else { return };
+    #[cfg(unix)]
     if let Ok(mut file) = OpenOptions::new()
         .create(true)
         .append(true)
@@ -71,6 +86,17 @@ fn append(bytes: &[u8]) {
             let _ = file.write_all(bytes);
         }
     }
+    #[cfg(windows)]
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(bytes);
+    }
+}
+
+pub(super) fn preflight(command: &Command) -> io::Result<()> {
+    #[cfg(windows)]
+    crate::platform::windows::check_spawn(command)?;
+    let _ = command;
+    Ok(())
 }
 
 fn record(command: &Command) -> bool {
@@ -102,6 +128,7 @@ pub(crate) trait TraceCommand {
 
 impl TraceCommand for Command {
     fn traced_output(&mut self) -> io::Result<Output> {
+        preflight(self)?;
         let trace = record(self);
         let result = self.output().map_err(|error| startup_error(self, error))?;
         if trace {
@@ -111,11 +138,13 @@ impl TraceCommand for Command {
     }
 
     fn traced_spawn(&mut self) -> io::Result<Child> {
+        preflight(self)?;
         record(self);
         self.spawn().map_err(|error| startup_error(self, error))
     }
 
     fn traced_status(&mut self) -> io::Result<ExitStatus> {
+        preflight(self)?;
         record(self);
         self.status().map_err(|error| startup_error(self, error))
     }
@@ -129,10 +158,10 @@ pub(super) fn stderr(bytes: &[u8]) {
     append(bytes);
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::OsStrExt;
+    use std::ffi::OsStr;
 
     #[test]
     fn trace_records_git_argv_after_sandbox_prefix_without_reencoding() {

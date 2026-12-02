@@ -67,9 +67,9 @@ pub(super) fn date(mode: &[u8], local: bool, format: &str, raw: &str) -> String 
     // SAFETY: timestamp is initialized, and the conversion writes one tm into result.
     let tm = unsafe {
         if local {
-            libc::localtime_r(&timestamp, result.as_mut_ptr())
+            crate::platform::localtime(&timestamp, result.as_mut_ptr())
         } else {
-            libc::gmtime_r(&timestamp, result.as_mut_ptr())
+            crate::platform::gmtime(&timestamp, result.as_mut_ptr())
         }
     };
     if tm.is_null() {
@@ -101,7 +101,7 @@ pub(super) fn date(mode: &[u8], local: bool, format: &str, raw: &str) -> String 
     };
     let mut buf = [0; 1024];
     // SAFETY: tm and format are valid, and strftime is given the exact buffer length.
-    if unsafe { libc::strftime(buf.as_mut_ptr(), buf.len(), format.as_ptr(), tm) } == 0 {
+    if unsafe { crate::platform::strftime(buf.as_mut_ptr(), buf.len(), format.as_ptr(), tm) } == 0 {
         return String::new();
     }
     // SAFETY: a successful strftime call NUL-terminates the result.

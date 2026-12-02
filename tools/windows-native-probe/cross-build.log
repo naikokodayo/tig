@@ -1,0 +1,185 @@
+Actual command output excerpts. Repeated diagnostics and cache messages omitted.
+Paths under the scratch directory are replaced with $scratch; checkout path is replaced with $repo.
+The Windows runtime tests were not run.
+
+$ git rev-parse HEAD
+ebe6ac3866dfb4b0bfb5552e650e2038a792ebfd
+
+$ uname -sm; sw_vers; rustc -Vv; cargo -V; lld-link --version
+Darwin arm64
+ProductName:		macOS
+ProductVersion:		26.6
+BuildVersion:		25G5057c
+rustc 1.97.0 (2d8144b78 2026-07-07)
+binary: rustc
+commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3
+commit-date: 2026-07-07
+host: aarch64-apple-darwin
+release: 1.97.0
+LLVM version: 22.1.6
+cargo 1.97.0 (c980f4866 2026-06-30)
+Homebrew LLD 18.1.8
+
+$ RUSTUP_HOME="$scratch/rustup" rustup target list --installed --toolchain 1.97.0
+aarch64-apple-darwin
+aarch64-pc-windows-msvc
+x86_64-pc-windows-msvc
+
+$ orca host list --json
+{
+  "id": "local",
+  "ok": true,
+  "result": {
+    "hosts": [
+      {
+        "kind": "local",
+        "name": "this machine",
+        "id": "local",
+        "selector": "--host local",
+        "machineName": "naikokodayo",
+        "platform": "darwin"
+      }
+    ]
+  },
+  "_meta": {
+    "runtimeId": "local"
+  }
+}
+
+### x86_64-pc-windows-msvc
+$ cargo tree --locked --offline --target x86_64-pc-windows-msvc --prefix none --format '{p}|{f}' (selected lines)
+crossterm v0.29.0|bracketed-paste,default,derive-more,events,filedescriptor,use-dev-tty,windows
+crossterm_winapi v0.9.1|
+nsh-base v0.7.2|editor,emoji-picker,highlight,plot,rich-editor,term
+nsh-core v0.7.2|
+nsh-engine v0.7.2|
+nsh-macros v0.7.2 (proc-macro)|
+nsh-platform-tui v0.7.2|
+nsh-updater v0.7.2|
+onig_sys v69.9.3|
+ratatui v0.30.2|crossterm,std
+ratatui-core v0.1.2|default,layout-cache,std,underline-color
+signal-hook v0.4.6|channel,default,iterator
+winapi v0.3.9|consoleapi,handleapi,impl-default,processenv,synchapi,winbase,winerror,winuser
+windows-link v0.2.1|
+windows-targets v0.52.6|
+windows-targets v0.53.5|
+windows_x86_64_msvc v0.52.6|
+windows_x86_64_msvc v0.53.1|
+zstd-sys v2.2.0+zstd.1.6.0|std
+
+$ cargo tree --locked --offline --target x86_64-pc-windows-msvc -e features -i crossterm@0.29.0 (selected lines)
+│       └── ratatui-crossterm v0.1.2
+│           ├── ratatui-crossterm feature "crossterm_0_29"
+│           │   └── ratatui-crossterm feature "default"
+│           ├── ratatui-crossterm feature "default" (*)
+│           └── ratatui-crossterm feature "underline-color"
+│               └── ratatui-crossterm feature "default" (*)
+├── crossterm feature "events"
+│   └── crossterm feature "use-dev-tty"
+├── crossterm feature "use-dev-tty" (*)
+└── crossterm feature "windows"
+
+$ cargo check --locked --offline --target x86_64-pc-windows-msvc (root)
+warning: zstd-sys@2.2.0+zstd.1.6.0: /Library/Developer/CommandLineTools/usr/lib/clang/21/include/mm_malloc.h:13:10: fatal error: 'stdlib.h' file not found
+warning: onig_sys@69.9.3: oniguruma/src/regint.h:123:10: fatal error: 'stdlib.h' file not found
+error: failed to run custom build command for `zstd-sys v2.2.0+zstd.1.6.0`
+error: failed to run custom build command for `onig_sys v69.9.3`
+root-check exit=101
+
+$ cargo check --locked --offline --manifest-path tools/windows-native-probe/Cargo.toml --target x86_64-pc-windows-msvc
+error: failed to run custom build command for `onig_sys v69.9.3`
+error: failed to run custom build command for `zstd-sys v2.2.0+zstd.1.6.0`
+renderer-check exit=101
+
+$ cargo check --locked --offline --manifest-path tools/windows-native-probe/Cargo.toml --no-default-features --target x86_64-pc-windows-msvc
+    Checking tig-windows-native-probe v0.0.0 ($repo/tools/windows-native-probe)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.57s
+platform-check exit=0
+
+$ cargo rustc --locked --offline --manifest-path tools/windows-native-probe/Cargo.toml --no-default-features --target x86_64-pc-windows-msvc -- -Clinker=/opt/homebrew/opt/llvm@18/bin/lld-link -Clinker-flavor=msvc
+lld-link: error: could not open 'dbghelp.lib': No such file or directory
+lld-link: error: could not open 'kernel32.lib': No such file or directory
+lld-link: error: could not open 'ntdll.lib': No such file or directory
+lld-link: error: could not open 'userenv.lib': No such file or directory
+lld-link: error: could not open 'ws2_32.lib': No such file or directory
+platform-link exit=101
+
+$ rustc --edition 2024 --crate-name tig_windows_native_probe --target x86_64-pc-windows-msvc --emit=obj -L "dependency=$deps" --extern "windows_sys=$sys" -o "$scratch/x86_64.obj" tools/windows-native-probe/src/main.rs
+# deps = probe target debug/deps; sys = its libwindows_sys-*.rlib from the preceding Cargo link attempt.
+platform-object exit=0
+$scratch/x86_64.obj: Intel amd64 COFF object file, not stripped, 812 sections, symbol offset=0x180ab, 2267 symbols, 1st section name ".text"
+d549f722540259880305cedae5fa57ae98506808c1c06917d5ef19f654454f35  $scratch/x86_64.obj
+
+### aarch64-pc-windows-msvc
+$ cargo tree --locked --offline --target aarch64-pc-windows-msvc --prefix none --format '{p}|{f}' (selected lines)
+crossterm v0.29.0|bracketed-paste,default,derive-more,events,filedescriptor,use-dev-tty,windows
+crossterm_winapi v0.9.1|
+nsh-base v0.7.2|editor,emoji-picker,highlight,plot,rich-editor,term
+nsh-core v0.7.2|
+nsh-engine v0.7.2|
+nsh-macros v0.7.2 (proc-macro)|
+nsh-platform-tui v0.7.2|
+nsh-updater v0.7.2|
+onig_sys v69.9.3|
+ratatui v0.30.2|crossterm,std
+ratatui-core v0.1.2|default,layout-cache,std,underline-color
+signal-hook v0.4.6|channel,default,iterator
+winapi v0.3.9|consoleapi,handleapi,impl-default,processenv,synchapi,winbase,winerror,winuser
+windows-link v0.2.1|
+windows-targets v0.52.6|
+windows-targets v0.53.5|
+windows_aarch64_msvc v0.52.6|
+windows_aarch64_msvc v0.53.1|
+zstd-sys v2.2.0+zstd.1.6.0|std
+
+$ cargo tree --locked --offline --target aarch64-pc-windows-msvc -e features -i crossterm@0.29.0 (selected lines)
+│       └── ratatui-crossterm v0.1.2
+│           ├── ratatui-crossterm feature "crossterm_0_29"
+│           │   └── ratatui-crossterm feature "default"
+│           ├── ratatui-crossterm feature "default" (*)
+│           └── ratatui-crossterm feature "underline-color"
+│               └── ratatui-crossterm feature "default" (*)
+├── crossterm feature "events"
+│   └── crossterm feature "use-dev-tty"
+├── crossterm feature "use-dev-tty" (*)
+└── crossterm feature "windows"
+
+$ cargo check --locked --offline --target aarch64-pc-windows-msvc (root)
+warning: zstd-sys@2.2.0+zstd.1.6.0: /Library/Developer/CommandLineTools/usr/lib/clang/21/include/intrin.h:35:10: fatal error: 'setjmp.h' file not found
+warning: onig_sys@69.9.3: oniguruma/src/regint.h:123:10: fatal error: 'stdlib.h' file not found
+error: failed to run custom build command for `zstd-sys v2.2.0+zstd.1.6.0`
+error: failed to run custom build command for `onig_sys v69.9.3`
+root-check exit=101
+
+$ cargo check --locked --offline --manifest-path tools/windows-native-probe/Cargo.toml --target aarch64-pc-windows-msvc
+error: failed to run custom build command for `zstd-sys v2.2.0+zstd.1.6.0`
+error: failed to run custom build command for `onig_sys v69.9.3`
+renderer-check exit=101
+
+$ cargo check --locked --offline --manifest-path tools/windows-native-probe/Cargo.toml --no-default-features --target aarch64-pc-windows-msvc
+    Checking tig-windows-native-probe v0.0.0 ($repo/tools/windows-native-probe)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.22s
+platform-check exit=0
+
+$ cargo rustc --locked --offline --manifest-path tools/windows-native-probe/Cargo.toml --no-default-features --target aarch64-pc-windows-msvc -- -Clinker=/opt/homebrew/opt/llvm@18/bin/lld-link -Clinker-flavor=msvc
+lld-link: error: could not open 'dbghelp.lib': No such file or directory
+lld-link: error: could not open 'kernel32.lib': No such file or directory
+lld-link: error: could not open 'ntdll.lib': No such file or directory
+lld-link: error: could not open 'userenv.lib': No such file or directory
+lld-link: error: could not open 'ws2_32.lib': No such file or directory
+platform-link exit=101
+
+$ rustc --edition 2024 --crate-name tig_windows_native_probe --target aarch64-pc-windows-msvc --emit=obj -L "dependency=$deps" --extern "windows_sys=$sys" -o "$scratch/aarch64.obj" tools/windows-native-probe/src/main.rs
+# deps = probe target debug/deps; sys = its libwindows_sys-*.rlib from the preceding Cargo link attempt.
+platform-object exit=0
+$scratch/aarch64.obj: Aarch64 COFF object file, not stripped, 811 sections, symbol offset=0x16cdb, 2264 symbols, 1st section name ".text"
+47db2ade311edbad71699f5298e9fb8faed0326e2aa00ee2c4ed9c4168da01e9  $scratch/aarch64.obj
+
+### aarch64-apple-darwin host renderer
+$ CARGO_TARGET_DIR="$scratch/probe-host" cargo run --locked --offline --manifest-path tools/windows-native-probe/Cargo.toml
+   Compiling tig-windows-native-probe v0.0.0 ($repo/tools/windows-native-probe)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.23s
+     Running `$scratch/probe-host/debug/tig-windows-native-probe`
+NSH AppView rendered ASCII and CJK cells to TestBackend
+host-probe exit=0

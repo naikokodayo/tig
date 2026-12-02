@@ -3,13 +3,14 @@
 use super::*;
 use crate::git::trace::TraceCommand as _;
 use crate::git::Repo;
+use crate::platform::PrivateOpenOptions;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
 use std::{
     ffi::OsStr,
     fs::{self, OpenOptions},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-    },
     path::Path,
 };
 
@@ -294,7 +295,8 @@ impl Status {
                 );
                 match fs::symlink_metadata(root.join(path)) {
                     Ok(metadata) => {
-                        for value in [
+                        #[cfg(unix)]
+                        let fingerprint = [
                             metadata.dev() as u64,
                             metadata.ino(),
                             metadata.mode() as u64,
@@ -303,7 +305,15 @@ impl Status {
                             metadata.mtime_nsec() as u64,
                             metadata.ctime() as u64,
                             metadata.ctime_nsec() as u64,
-                        ] {
+                        ];
+                        #[cfg(windows)]
+                        let fingerprint = [
+                            metadata.file_attributes() as u64,
+                            metadata.file_size(),
+                            metadata.creation_time(),
+                            metadata.last_write_time(),
+                        ];
+                        for value in fingerprint {
                             change.version.extend_from_slice(&value.to_ne_bytes());
                         }
                     }
@@ -323,6 +333,7 @@ impl Status {
         self.repo.work_tree.as_ref().unwrap()
     }
 
+    #[cfg(unix)]
     pub(super) fn git_dir(&self) -> &Path {
         &self.repo.git_dir
     }
@@ -343,9 +354,9 @@ impl Status {
 
     pub(super) fn section_row(&self, group: Group) -> Option<usize> {
         self.selections.iter().position(|selection| {
-            selection.as_ref().is_some_and(|selection| {
-                selection.group == group && selection.change.is_none()
-            })
+            selection
+                .as_ref()
+                .is_some_and(|selection| selection.group == group && selection.change.is_none())
         })
     }
 }
@@ -439,11 +450,8 @@ fn parse(bytes: &[u8]) -> io::Result<(Headers<'_>, [Vec<Change>; 3])> {
 }
 
 fn read_regular(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
+    let file = OpenOptions::new().read(true).no_follow().open(path)?;
+    if !crate::platform::regular_metadata(&file.metadata()?) {
         return Err(io::Error::other("Cannot display a non-regular file"));
     }
     Ok(file)

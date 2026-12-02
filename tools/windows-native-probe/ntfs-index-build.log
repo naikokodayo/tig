@@ -1,0 +1,49 @@
+Apple Silicon host and isolated Linux Docker compiler checks. Windows executables were linked and were not run.
+
+$ git show -s --format="%H %P" 152653b8
+152653b8b8ec8742889aea47e9dd3097f5449b79 33b5b69140fb7c7d95b85f120f34c03e48c7f5e2 c3b7d31d02677dee76ab27f374721c6cb0c3bbcb
+
+$ uname -sm; rustc -V
+Darwin arm64
+rustc 1.97.0 (2d8144b78 2026-07-07)
+
+$ cargo build --locked --offline --target x86_64-pc-windows-gnullvm --bin tig --bin tig-pick (LLVM-MinGW 20260616)
+   Compiling tig v0.1.0 ($repo)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.99s
+$ cargo test --locked --offline --target x86_64-pc-windows-gnullvm --bin tig --bin tig-pick --test windows_conpty --no-run
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.56s
+  Executable unittests src/main.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/tig-b648702e583c7930.exe)
+  Executable unittests src/bin/tig-pick.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/tig_pick-5825dffd11bf44bc.exe)
+  Executable tests/windows_conpty.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/windows_conpty-ae009f6eda0ce97b.exe)
+exit=0
+$ file tig.exe tig-pick.exe
+$scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/tig.exe:      PE32+ executable (console) x86-64, for MS Windows
+$scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/tig-pick.exe: PE32+ executable (console) x86-64, for MS Windows
+
+$ cargo build --locked --offline --target aarch64-pc-windows-gnullvm --bin tig --bin tig-pick (LLVM-MinGW 20260616)
+   Compiling tig v0.1.0 ($repo)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.42s
+$ cargo test --locked --offline --target aarch64-pc-windows-gnullvm --bin tig --bin tig-pick --test windows_conpty --no-run
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 38.95s
+  Executable unittests src/main.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/tig-e1e1d3fcc8af758d.exe)
+  Executable unittests src/bin/tig-pick.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/tig_pick-bfcbb3d0e2e8a5c2.exe)
+  Executable tests/windows_conpty.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/windows_conpty-7cd5b1eff010056d.exe)
+exit=0
+$ file tig.exe tig-pick.exe
+$scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/tig.exe:      PE32+ executable (console) Aarch64, for MS Windows
+$scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/tig-pick.exe: PE32+ executable (console) Aarch64, for MS Windows
+
+$ cargo test --locked --offline --bin tig --bin tig-pick (macOS host)
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.55s
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.33s
+exit=0
+
+$ cargo +1.97.0 check --locked --offline --target aarch64-unknown-linux-gnu --bin tig --bin tig-pick (isolated Docker container)
+rustc 1.97.0 (2d8144b78 2026-07-07)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 40s
+exit=0
+
+$ cargo +1.97.0 check --locked --offline --target x86_64-unknown-linux-gnu --bin tig --bin tig-pick (isolated Docker with Debian cross C toolchain)
+x86_64-linux-gnu-gcc (Debian 12.2.0-14) 12.2.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 04s
+exit=0

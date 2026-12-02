@@ -180,6 +180,7 @@ pub(super) fn author_fit(
     }
 }
 
+#[cfg(unix)]
 #[cfg_attr(target_os = "macos", link(name = "ncurses"))]
 #[cfg_attr(
     all(target_os = "linux", not(target_env = "musl")),
@@ -197,6 +198,7 @@ unsafe extern "C" {
     fn del_curterm(term: *mut libc::c_void) -> libc::c_int;
 }
 
+#[cfg(unix)]
 pub(super) fn color_count(fd: libc::c_int) -> u32 {
     if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
         return 0;

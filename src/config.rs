@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(unix)]
 use crate::git::trace::TraceCommand as _;
 use crate::git::Context;
 
 pub(crate) mod builtin;
 mod syntax;
+use crate::platform::OsStrExt;
+#[cfg(all(test, unix))]
+use crate::platform::OsStringExt;
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     style::{Color, Modifier, Style},
@@ -13,7 +17,6 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs, io,
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
 
@@ -37,9 +40,16 @@ pub(crate) struct Binding {
 }
 
 pub(crate) fn home_path(path: &OsStr, cwd: &Path) -> PathBuf {
-    if let Some(tail) = path.as_bytes().strip_prefix(b"~/") {
-        if let Some(home) = env::var_os("HOME") {
-            return PathBuf::from(home).join(OsStr::from_bytes(tail));
+    let tail = match path.as_bytes() {
+        [b'~', b'/', tail @ ..] => Some(tail),
+        #[cfg(windows)]
+        [b'~', b'\\', tail @ ..] => Some(tail),
+        _ => None,
+    };
+    if let Some(tail) = tail {
+        if let Some(home) = crate::platform::home_directory() {
+            // SAFETY: tail comes from this OsStr and starts after an ASCII prefix.
+            return home.join(unsafe { OsStr::from_encoded_bytes_unchecked(tail) });
         }
     }
     cwd.join(path)
@@ -60,6 +70,9 @@ impl Config {
                 let _ = config.file(Path::new(&path), cwd, 0);
                 false
             }
+            #[cfg(windows)]
+            None => true,
+            #[cfg(unix)]
             None => matches!(
                 config.file(Path::new("/usr/local/etc/tigrc"), cwd, 0),
                 Ok(false)
@@ -98,10 +111,12 @@ impl Config {
                 .settings
                 .insert(b"diff-options".to_vec(), words(diff.as_bytes(), false)?);
         }
+        #[cfg(unix)]
         config.read_git(context)?;
         Ok(config)
     }
 
+    #[cfg(unix)]
     fn read_git(&mut self, context: &Context) -> io::Result<()> {
         let output = context
             .command(["config", "--null", "--list"], false)
@@ -649,14 +664,14 @@ pub(crate) fn expand(
     arg: &[u8],
     mut lookup: impl FnMut(&[u8]) -> Option<OsString>,
 ) -> io::Result<OsString> {
-    let mut result = Vec::new();
+    let mut result = OsString::new();
     let mut bytes = arg;
     while let Some(i) = bytes.iter().position(|&b| b == b'%') {
-        result.extend_from_slice(&bytes[..i]);
+        result.push(OsStr::from_bytes(&bytes[..i]));
         bytes = &bytes[i + 1..];
         match bytes {
             [b'%', rest @ ..] => {
-                result.push(b'%');
+                result.push("%");
                 bytes = rest;
             }
             [b'(', rest @ ..] => {
@@ -666,14 +681,14 @@ pub(crate) fn expand(
                     .ok_or_else(|| io::Error::other("unclosed command variable"))?;
                 let value = lookup(&rest[..end])
                     .ok_or_else(|| io::Error::other("unknown command variable"))?;
-                result.extend_from_slice(value.as_bytes());
+                result.push(value);
                 bytes = &rest[end + 1..];
             }
-            _ => result.push(b'%'),
+            _ => result.push("%"),
         }
     }
-    result.extend_from_slice(bytes);
-    Ok(OsString::from_vec(result))
+    result.push(OsStr::from_bytes(bytes));
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -755,6 +770,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn quotes_and_variable_expansion_preserve_argument_bytes() {
         let args = words(b"echo '' \"two words\" '%(file)' %%(file) # comment", true).unwrap();

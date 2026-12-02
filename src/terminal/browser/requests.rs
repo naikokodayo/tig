@@ -3,13 +3,11 @@ use super::*;
 use crate::config::{expand, home_path, words};
 use crate::git::trace::TraceCommand as _;
 use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
     ffi::OsStr,
     io::Write,
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        process::CommandExt,
-    },
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -950,12 +948,33 @@ impl Browser {
             self.report(Some("Invalid external command flags".into()));
             return Ok(());
         }
+        #[cfg(windows)]
+        if matches!(args.first().map(Vec::as_slice), Some(b"?git" | b"!git"))
+            && args.get(1).is_some_and(|verb| {
+                matches!(
+                    verb.as_slice(),
+                    b"checkout"
+                        | b"reset"
+                        | b"commit"
+                        | b"cherry-pick"
+                        | b"stash"
+                        | b"branch"
+                        | b"mergetool"
+                )
+            })
+        {
+            self.report(Some("This Git write binding is disabled on Windows".into()));
+            return Ok(());
+        }
         let prefix = args[0]
             .iter()
             .take_while(|&&byte| b"!@?<+>".contains(&byte))
             .count();
         let flags = &args[0][..prefix];
+        #[cfg(unix)]
         let repo = self.context.discover()?;
+        #[cfg(windows)]
+        let repo = self.context.discover().ok().flatten();
         let root = repo
             .as_ref()
             .and_then(|repo| repo.work_tree.clone())
@@ -1198,11 +1217,15 @@ impl Browser {
             let mut pane = PaneState::new("pager", Format::Text, Source::Input);
             pane.external_pager = true;
             if let Some(program) = program {
+                #[cfg(unix)]
                 let mut command = Command::new(program);
+                #[cfg(windows)]
+                let mut command = Command::new(crate::platform::windows::native_program(program)?);
                 command
                     .args(&expanded[1..])
                     .current_dir(&self.context.cwd)
                     .stdin(Stdio::null());
+                #[cfg(unix)]
                 // SAFETY: the child pipe is installed before this async-signal-safe dup2.
                 unsafe {
                     command.pre_exec(|| {
@@ -1237,7 +1260,10 @@ impl Browser {
         let Some(program) = program else {
             return Ok(());
         };
+        #[cfg(unix)]
         let mut command = Command::new(program);
+        #[cfg(windows)]
+        let mut command = Command::new(crate::platform::windows::native_program(program)?);
         command.args(&expanded[1..]).current_dir(root);
         let external = External {
             command,

@@ -2,6 +2,7 @@
 mod columns;
 
 use super::cells;
+use crate::platform::OsStrExt;
 use crate::{
     config::Config,
     graph::{Graph, Mode},
@@ -9,7 +10,6 @@ use crate::{
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
-    os::unix::ffi::OsStrExt,
     sync::Arc,
 };
 
@@ -451,12 +451,12 @@ fn local_change_date() -> String {
         let now = fixed.unwrap_or_else(|| libc::time(std::ptr::null_mut()));
         let mut local = std::mem::zeroed();
         let tm = if fixed.is_some() {
-            libc::gmtime_r(&now, &mut local)
+            crate::platform::gmtime(&now, &mut local)
         } else {
-            libc::localtime_r(&now, &mut local)
+            crate::platform::localtime(&now, &mut local)
         };
         if !tm.is_null() {
-            let len = libc::strftime(
+            let len = crate::platform::strftime(
                 output.as_mut_ptr().cast(),
                 output.len(),
                 c"%Y-%m-%d %H:%M:%S %z".as_ptr(),
@@ -586,8 +586,10 @@ fn oid(bytes: &[u8]) -> Option<Arc<str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
 
+    #[cfg(unix)]
     #[test]
     fn implicit_paths_match_original_bytes() {
         let input = [
