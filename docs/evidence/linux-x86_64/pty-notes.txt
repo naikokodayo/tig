@@ -1,0 +1,44 @@
+C select: wait=0 stdout=41 stderr=0 tty=865 termios=restored
+C cancel: wait=256 stdout=0 stderr=0 tty=461 termios=restored
+C no-repo: wait=256 stdout=0 stderr=26 tty=0 termios=restored
+C bad-revision: wait=256 stdout=0 stderr=45 tty=0 termios=restored
+C bad-directory: wait=256 stdout=0 stderr=43 tty=0 termios=restored
+C git-args: wait=0 stdout=41 stderr=0 tty=660 termios=restored
+C initial-line: wait=0 stdout=41 stderr=0 tty=1047 termios=restored
+C git-stdin: wait=0 stdout=41 stderr=0 tty=658 termios=restored
+C implicit-path: wait=0 stdout=41 stderr=0 tty=660 termios=restored
+C worktree: wait=0 stdout=41 stderr=0 tty=879 termios=restored
+C submodule: wait=0 stdout=41 stderr=0 tty=921 termios=restored
+C raw: wait=0 stdout=41 stderr=0 tty=672 termios=restored
+C scripted: wait=256 stdout=0 stderr=1 tty=0 termios=restored
+C custom-config: wait=256 stdout=0 stderr=0 tty=356 termios=restored
+C picker-pager: wait=256 stdout=0 stderr=1 tty=273 termios=restored
+C git-binding: wait=256 stdout=0 stderr=0 tty=356 termios=restored
+C local-changes: wait=0 stdout=41 stderr=0 tty=836 termios=restored
+
+thread 'main' (47936) panicked at src/pick.rs:144:9:
+assertion `left == right` failed: select: stdout
+  left: []
+ right: [56, 51, 55, 98, 51, 49, 102, 49, 56, 99, 100, 56, 51, 49, 100, 56, 51, 101, 97, 97, 99, 99, 49, 99, 55, 100, 100, 52, 100, 57, 55, 97, 99, 48, 97, 99, 57, 49, 55, 98, 10]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+Candidate select stderr
+tig: Linux read-only Git and previews require /usr/bin/bwrap and Linux 5.11+ with namespaces and seccomp: Function not implemented (os error 38)
+
+R05 snapshots
+r05: snapshot unchanged after failed startup
+r05-filter: snapshot unchanged after failed startup
+r05-bytes: snapshot unchanged after failed startup
+
+W01
+Error: Custom { kind: Other, error: "Missing row \"M binary[1]\"\n" }
+
+W02
+Error: Custom { kind: Other, error: "missing \"next-w02\" in \"tig: Linux read-only Git and previews require /usr/bin/bwrap and Linux 5.11+ with namespaces and seccomp: Function not implemented (os error 38)\"" }
+
+Passing PTY rows
+scenario	ready_us	action_us	elapsed_us	child_exit	signal	timeout	termios_restored	tty_bytes	passed	cursor_restored
+diff	673333	11354	723007	0		false	true	6595	true	true
+pipe	719732		754212	0		false	true	498	true	true
+raw	777609		814625	0		false	true	554	true	true
+no-tty			357812	1		false	true	0	true	true

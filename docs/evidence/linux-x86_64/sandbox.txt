@@ -1,0 +1,46 @@
+Linux c03489f10c9f 6.10.14-linuxkit #1 SMP Mon Feb 24 16:35:16 UTC 2025 x86_64 GNU/Linux
+amd64
+vendor_id	: VirtualApple
+rustc 1.97.0 (2d8144b78 2026-07-07)
+binary: rustc
+commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3
+commit-date: 2026-07-07
+host: x86_64-unknown-linux-gnu
+release: 1.97.0
+LLVM version: 22.1.6
+git version 2.39.5
+bubblewrap 0.8.0
+glibc 2.36
+C
+C.utf8
+POSIX
+en_US.utf8
+
+Mount-only probe in disposable fixture
+original/bin/sh: 1: cannot create sentinel: Read-only file system
+
+Bubblewrap with x86_64 policy
+bwrap: bwrap: Unable to set up system call filtering as requested: prctl(PR_SET_SECCOMP) reported EINVAL. (Hint: this requires a kernel configured with CONFIG_SECCOMP and CONFIG_SECCOMP_FILTER.)Unable to set up system call filtering as requested: prctl(PR_SET_SECCOMP) reported EINVAL. (Hint: this requires a kernel configured with CONFIG_SECCOMP and CONFIG_SECCOMP_FILTER.)
+
+bwrap exit: 1
+
+System call probes, amd64 translation
+close_range CLOEXEC -1 38 Function not implemented
+PR_SET_NO_NEW_PRIVS 0 0
+PR_SET_SECCOMP allow-all -1 22 Invalid argument
+seccomp allow-all -1 22 Invalid argument
+
+System call probes, arm64 control
+close_range CLOEXEC 0 0
+PR_SET_NO_NEW_PRIVS 0 0
+PR_SET_SECCOMP allow-all 0 0
+seccomp allow-all 0 0
+
+Production tig status on amd64 translation
+tig exit: 1
+repo before: 3615952f60946c9d806d8cceeff718e5f8b319b37ff99248216ac15bb839c7eb  -
+repo after: 3615952f60946c9d806d8cceeff718e5f8b319b37ff99248216ac15bb839c7eb  -
+config --null --list
+rev-parse --is-bare-repository --is-inside-work-tree --absolute-git-dir
+rev-parse --show-toplevel
+tig: Linux read-only Git and previews require /usr/bin/bwrap and Linux 5.11+ with namespaces and seccomp: Function not implemented (os error 38)
