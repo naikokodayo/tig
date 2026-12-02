@@ -6,7 +6,9 @@ uses NSH for rendering and targets macOS (arm64 and x86_64), Linux GNU
 
 == Install and run
 
-link:INSTALL.adoc[Install from a checkout with Cargo] and run `tig` from a
+Download a package from the
+https://github.com/naikokodayo/tig/releases[GitHub releases page] or follow
+link:INSTALL.adoc[the Cargo installation instructions]. Run `tig` from a
 Git repository. Press Enter in history to open the selected commit, Tab to
 switch panes, and `q` to quit.
 
@@ -22,25 +24,24 @@ For a bug report, include `tig --version`, your OS version and architecture,
 
 == Platform verification
 
-* Apple Silicon macOS is the release baseline below. The Intel build passed
-  release tests and PTY smoke checks under Rosetta. The frozen C comparison
-  under Rosetta used an arm64 reference and separate checks for known
-  differences. Native Intel package, PTY, and full K02 acceptance on
-  macOS 15 and 26 remain pending.
-* Debian GNU arm64 container tests covered the PTY, protected reads, and
-  single-repository write fixtures. The frozen C comparison retained two
-  known differences. In x86_64 emulation, builds succeeded and protected
-  reads failed closed when the environment rejected required syscalls.
-  Native GNU runner acceptance is pending.
+* Apple Silicon macOS 26 and Intel macOS 15 and 26 passed native package,
+  PTY, and frozen-upstream K02 checks. The Intel package is built on
+  macOS 15.
+* Ubuntu 24.04 GNU arm64 and x86_64 passed native package and PTY checks,
+  including Bubblewrap isolation and tests that verify Git reads do not
+  change the fixture repository.
   See link:docs/linux-posix.md[Linux arm64] and
   link:docs/linux-x86_64.md[Linux x86_64].
-* The Windows x64 and ARM64 PE binaries were cross-linked. Native MSVC
-  builds and ConPTY and NTFS checks on Windows remain pending.
-  See link:tools/windows-native-probe/ntfs-index.md[Windows verification].
-* The FreeBSD probe is in progress. FreeBSD is outside the current targets.
+* Windows 11 ARM64 and Windows Server 2025 x64 passed native MSVC build
+  and unpacked-package tests. Both verified Git for Windows, ConPTY,
+  commit selection, single-file NTFS index operations, and editor handoff.
+  See link:INSTALL.adoc[Windows repository and write limitations].
+* FreeBSD 15.1 VM probes exercised PTY and a read-only jail. FreeBSD
+  packages require a deployable read-only launcher and full application
+  validation.
 
 See link:docs/native-ci.md[native acceptance] for the runner matrix and
-link:INSTALL.adoc[installation and candidate archives] for platform requirements.
+link:INSTALL.adoc[installation and package verification] for requirements.
 
 == Release performance on Apple Silicon
 

@@ -18,18 +18,29 @@
 
 双父合并 `58e8b6a03d8df052efcd96dbd249c04ab204d7a4` 保留 macOS arm64、Intel 以及 little-endian Linux arm64、x86_64 的编译门。Linux 复用同一 Rust PTY 驱动。Ubuntu 作业安装 `bubblewrap` 和提供 tinfo 链接文件的 `libncurses-dev`，先以普通 runner 用户验证实际 namespace 和只读隔离。预检失败会阻止验收与归档上传。系统级 AppArmor 和 userns 设置不需要调整。[Ubuntu Bubblewrap](https://packages.ubuntu.com/noble/admin/bubblewrap) · [Ubuntu ncurses 开发包](https://packages.ubuntu.com/noble/libncurses-dev)
 
-Windows 用 `Get-Command git.exe` 解析实际 Git 路径，核验 PE 架构并以绝对路径设置 `TIG_NATIVE_GIT`。首次执行两产品单测及 Rust 的 `windows_conpty` 集成测试，然后安装、归档、解包和核验。第二轮只串行复跑 `windows_conpty`，复用同一 Cargo target 目录并传入指向解包目录的 `TIG_NATIVE_BINDIR`。测试创建独立夹具并验证输出、退出和会话恢复。原生 Git、VC 工具链或 Windows SDK 不可用时，作业失败，候选归档不上传。两轮日志分别保存，原生 Windows runner 尚待实测。
+Windows 用 `Get-Command git.exe` 解析实际 Git 路径，核验 PE 架构并以绝对路径设置 `TIG_NATIVE_GIT`。首次执行两产品单测及 Rust 的 `windows_conpty` 集成测试，然后安装、归档、解包和核验。第二轮只串行复跑 `windows_conpty`，复用同一 Cargo target 目录并传入指向解包目录的 `TIG_NATIVE_BINDIR`。测试创建独立夹具并验证输出、退出和会话恢复。原生 Git、VC 工具链或 Windows SDK 不可用时，作业失败，候选归档不上传。两轮日志分别保存。ConPTY 的画面交给 VT100 解析器重建，支持光标定位和宽字符。
 
 Intel 两个原生 runner 在打包与 PTY 验收后执行完整 K02。入口读取实际 `brew --prefix`，检查 C 和 Rust 产物均为 x86_64，并核对 K02 的生产 SHA 与发布标记。两侧使用同一冻结 C 归档，Rust 从当次检出的生产 SHA 归档重新构建。严格 PTY 配对在整个子进程生命周期保持输入打开。arm64 原工作流继续使用其原有完整 K02。
 
-候选运行 [46797827616](https://github.com/naikokodayo/tig/actions/runs/46797827616) 的四个失败作业均停在编译前。
+初轮候选 [46797827616](https://github.com/naikokodayo/tig/actions/runs/46797827616) 的两个 Windows 和两个 Ubuntu 作业均停在编译前。
 
 - Windows x64 枚举出 `ucrt64/bin/git.exe` 和 `cmd/git.exe`，ARM64 枚举出 `clangarm64/bin/git.exe` 和 `cmd/git.exe`，均位于 `C:\Program Files\Git`。入口逐行转换带空格的路径、核验 PE 并执行 `git --version`，选用首个可运行的同架构候选。所有候选失败时阻止测试和归档。
 - Ubuntu 24.04 两种架构均报告 `loopback: Failed RTM_NEWADDR: Operation not permitted`。Ubuntu 的默认 userns 规则允许创建 namespace，但会限制其中的 capability。预检只在这一错误且 AppArmor 的 userns 限制为 1 时，从 Noble 的 `apparmor-profiles` 包提取并加载发行版随附的 `bwrap-userns-restrict`。该 profile 绑定 `/usr/bin/bwrap`，允许它完成 namespace 配置，再限制子进程的 capability。加载后用普通 runner 用户重跑同一隔离预检，全局安全设置保持原值。重跑失败会终止作业。[Ubuntu 24.04 userns 规则](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions) · [Noble profile 软件包](https://packages.ubuntu.com/noble/apparmor-profiles)
 
-本机用两种架构的 CRLF 候选清单、模拟版本调用及 PE 正负控验证 Windows 选择器；用成功、恢复、仍失败及非预期错误四种预检结果验证 Linux 分支。发行版 profile 已在 Noble 容器通过 parser 检查。四个 GitHub 原生作业仍待重跑。
+本机用两种架构的 CRLF 候选清单、模拟版本调用及 PE 正负控验证 Windows 选择器；用成功、恢复、仍失败及非预期错误四种预检结果验证 Linux 分支。发行版 profile 已在 Noble 容器通过 parser 检查。后续原生矩阵已覆盖这两项修复。
 
-同轮的 `macos-15-intel` 和 `macos-26-intel` 均通过构建、两产品各 38 项单测、安装和 PTY 验收，随后完整 K02 的离线驱动构建找不到 `vt100`。当时 P01 的下载发生在临时烟测 HOME 内，随夹具一起清理。现在按所选目标在正常 runner Cargo 缓存中预取两份锁图，并在切换 HOME 前离线构建 P01。独立空缓存测试复现了仅预取主锁图时的失败，补齐 P01 后，模拟 K02 的隔离 Cargo home 仅链接缓存即可离线构建 x86_64 驱动并解析主锁图。证据见 `/tmp/tig-intel-cache.AT8txy`。同轮 arm64 原生打包通过。完整 Intel K02 仍待原生重跑。
+同轮的 `macos-15-intel` 和 `macos-26-intel` 均通过构建、两产品各 38 项单测、安装和 PTY 验收，随后完整 K02 的离线驱动构建找不到 `vt100`。当时 P01 的下载发生在临时烟测 HOME 内，随夹具一起清理。现在按所选目标在正常 runner Cargo 缓存中预取两份锁图，并在切换 HOME 前离线构建 P01。独立空缓存测试复现了仅预取主锁图时的失败，补齐 P01 后，模拟 K02 的隔离 Cargo home 仅链接缓存即可离线构建 x86_64 驱动并解析主锁图。证据见 `/tmp/tig-intel-cache.AT8txy`。同轮 arm64 原生打包通过。后续两个原生 Intel runner 均通过完整 K02。
+
+## 原生矩阵验收
+
+[原生矩阵 46939881625](https://github.com/naikokodayo/tig/actions/runs/46939881625) 的七个 runner 均通过。
+两种 Windows 架构在构建与解包后各通过六个 ConPTY 场景，覆盖 Ctrl+C 的退出码、
+管道补丁、选择器 stdout、索引锁冲突及拒绝替换时的字节保全、单文件暂存和
+取消暂存、外部编辑器及终端模式恢复。两个 Intel 作业均通过完整 K02。
+Apple Silicon 的完整 K02 有[独立作业](https://github.com/naikokodayo/tig/actions/runs/46939881029)。
+
+发布归档取自最终提交对应的通过作业。两台 Intel runner 均通过时，
+发布 macOS 15 Intel 的归档。发布的 `SHA256SUMS` 覆盖六个目标。
 
 ## 本地复跑
 
@@ -72,4 +83,4 @@ intel_bin="$intel_target/x86_64-apple-darwin/release"
 
 合并后的正式输入模式使用 `k02-release --strict-clean-pty RUN_DIR TIG TEST_GRAPH`。arm64 C 参考和 Rosetta 候选各运行 158 个冻结脚本，通过断言分别为 591 和 583。原始配对退出 1，三个既有差分分别是 `filter-args` 的两条 Git trace、`status/file-filter` 的四条未到达 trace，以及 `search-preload` 的 Readline 跳过。用同一 K02 分类器与 x86_64 Rust PTY 驱动复核，前两项通过 Git argv 与屏幕补证，Readline 项通过正向 PTY 和两项负控，最终分类为 153 项原断言通过、2 项原版同样跳过、2 项 trace 补证及 1 项 PTY 补证。诊断分类器的出口为 0，证据位于 `/tmp/tig-merge-intel.5dMyfH/{strict/results.tsv,proofs/release.tsv}`。
 
-`/usr/bin/arch -x86_64 /usr/sbin/sysctl -n sysctl.proc_translated` 在该主机返回 `1`，原生打包入口会拒绝这种运行方式。Intel 候选仍需在上述两个原生 Intel runner 验收。完整 arm64 K02 的执行记录见现有 [macOS 发布说明](macos-release.md)。
+`/usr/bin/arch -x86_64 /usr/sbin/sysctl -n sysctl.proc_translated` 在该主机返回 `1`，原生打包入口会拒绝这种运行方式。原生 Intel 验收结果见上节。完整 arm64 K02 的执行记录见现有 [macOS 发布说明](macos-release.md)。

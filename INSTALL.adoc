@@ -56,9 +56,9 @@ cannot start or its policy cannot be applied. An initial `tig status`
 launch exits nonzero with a diagnostic. Interactive opens and refreshes
 report the error. See link:docs/linux-posix.md[Linux runtime verification].
 
-Installation and smoke tests were run on Apple Silicon macOS 26.6
-(build 25G5057c) with Apple Git 2.50.1. Support on earlier macOS or Git
-versions remains to be verified.
+Native package checks cover Apple Silicon macOS 26, Intel macOS 15 and
+26, and Ubuntu 24.04 GNU on arm64 and x86_64. See
+link:docs/native-ci.md[the native runner and acceptance details].
 
 == Windows MSVC
 
@@ -73,12 +73,12 @@ $target = 'x86_64-pc-windows-msvc'
 $toolchain = "1.97.0-$target"
 rustup toolchain install $toolchain --profile minimal
 rustup run $toolchain cargo install --locked --path . --target $target --bin tig --bin tig-pick
-$env:TIG_NATIVE_GIT = (Get-Command git.exe -CommandType Application).Source
 ----
 
 Cargo normally installs both executables in `%USERPROFILE%\.cargo\bin`.
 Tig can find a trusted `git.exe` in an absolute PATH directory, or use the
-absolute executable path in `TIG_NATIVE_GIT`.
+absolute executable path in `TIG_NATIVE_GIT`. Use a Git executable
+that matches the processor architecture.
 
 Use an ordinary repository with a worktree on a fixed local NTFS drive.
 Tig rejects bare repositories, linked worktrees, reparse points in
@@ -111,16 +111,44 @@ link:doc/tigrc.5.adoc[configuration reference], and link:tigrc[default tigrc].
 See link:docs/macos-release.md[macOS release notes] for shell completions,
 sample configurations, and optional helpers.
 
-== Native CI candidate archives
+== Binary packages
 
-The link:.github/workflows/native.yml[Native package acceptance workflow]
-uploads successful candidates to GitHub Actions. Each target produces
-`tig-<version>-<target>.tar.gz` on macOS and Linux, or
-`tig-<version>-<target>.zip` on Windows, with a companion `.sha256` file.
-The archive contains both binaries, licenses, the default configuration,
-and manual sources. Look for `tig-<runner-label>-<target>` in the workflow
-run's artifacts and `tig-evidence-<runner-label>-<target>` for its logs.
+Download the archive for your operating system and architecture and
+`SHA256SUMS` from the
+https://github.com/naikokodayo/tig/releases[GitHub releases page].
+The archive contains `tig`, `tig-pick`, licenses, the default tigrc,
+and manual sources.
 
-Verify the archive against its checksum before unpacking it and putting
-its binaries on PATH. See link:docs/native-ci.md[native acceptance] for
-runner labels, checks, and evidence.
+On macOS or Linux, verify the downloaded archive before extracting it.
+Set `archive` to the filename you downloaded.
+
+[source,sh]
+----
+archive=tig-0.2.0-aarch64-apple-darwin.tar.gz
+awk -v file="$archive" '$2 == file { print; found++ } END { exit found != 1 }' \
+  SHA256SUMS > tig-check.sha256 &&
+  { if command -v sha256sum >/dev/null; then
+      sha256sum -c tig-check.sha256
+    else
+      shasum -a 256 -c tig-check.sha256
+    fi; } &&
+  tar -xzf "$archive"
+----
+
+On Windows PowerShell, set `$archive` to the ZIP you downloaded.
+
+[source,powershell]
+----
+$archive = 'tig-0.2.0-x86_64-pc-windows-msvc.zip'
+$entry = Get-Content SHA256SUMS | Where-Object { ($_ -split '\s+', 2)[1] -ceq $archive }
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+if (@($entry).Count -ne 1 -or ($entry -split '\s+', 2)[0] -ne $hash) {
+    throw "Checksum mismatch or missing entry for $archive"
+}
+Expand-Archive -LiteralPath $archive -DestinationPath tig
+----
+
+Add the extracted `bin` directory to PATH. The
+link:.github/workflows/native.yml[Native package acceptance workflow]
+also retains per-runner candidate archives, their checksums, and the
+test evidence. See link:docs/native-ci.md[native acceptance] for details.
