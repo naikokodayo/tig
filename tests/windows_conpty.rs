@@ -11,7 +11,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     ptr::{null, null_mut},
     sync::mpsc::{self, Receiver},
     thread,
@@ -412,9 +412,54 @@ fn snapshot(root: &Path) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
     Ok(result)
 }
 
+fn screen_text(mut bytes: &[u8]) -> String {
+    let mut text = Vec::with_capacity(bytes.len());
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        if byte != 0x1b {
+            text.push(byte);
+        } else if let Some(csi) = bytes.strip_prefix(b"[") {
+            let Some(end) = csi.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
+                break;
+            };
+            match csi[end] {
+                b'C' => {
+                    let columns = std::str::from_utf8(&csi[..end])
+                        .ok()
+                        .and_then(|text| text.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, 80);
+                    text.extend(std::iter::repeat_n(b' ', columns));
+                }
+                b'm' => {}
+                _ => text.push(b'\n'),
+            }
+            bytes = &csi[end + 1..];
+        } else if let Some(osc) = bytes.strip_prefix(b"]") {
+            let Some(end) = osc.iter().position(|&byte| byte == 7) else {
+                break;
+            };
+            bytes = &osc[end + 1..];
+        }
+    }
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+#[test]
+fn screen_wait_matches_conpty_cursor_forward_spaces() {
+    assert!(
+        screen_text(b"\x1b[1;11Hindex.lock\x1b[1Calready\x1b[1Cexists\x1b[m")
+            .contains("index.lock already exists")
+    );
+    assert!(
+        !screen_text(b"index.lock\x1b[2;1Halready exists").contains("index.lock already exists")
+    );
+}
+
 fn wait_screen(screen: &Receiver<Vec<u8>>, seen: &mut Vec<u8>, expected: &str) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !String::from_utf8_lossy(seen).contains(expected) {
+    while !String::from_utf8_lossy(seen).contains(expected) && !screen_text(seen).contains(expected)
+    {
         let chunk = screen
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|error| {
@@ -564,11 +609,12 @@ fn pick_and_restore_fixture() -> io::Result<()> {
         }
     };
     let before = modes()?;
-    let result = Command::new(exe).stdin(Stdio::inherit()).output()?;
+    // The wrapper may inherit non-console stdin even while attached to the pseudoconsole.
+    let result = Command::new(exe).stdin(input.try_clone()?).output()?;
     assert!(result.status.success(), "{:?}", result);
     assert_eq!(modes()?, before);
     println!(
-        "TIG-PICK:{}",
+        "\nTIG-PICK:{}",
         String::from_utf8_lossy(&result.stdout).trim()
     );
     println!("TIG-MODES-RESTORED");

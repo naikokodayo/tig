@@ -65,7 +65,9 @@ impl Edit {
             }
         }
 
+        // OpenOptions validates create_new against its write flag before using the access mask.
         let lock = OpenOptions::new()
+            .write(true)
             .access_mode(GENERIC_WRITE | DELETE)
             .share_mode(0)
             .create_new(true)
