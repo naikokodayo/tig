@@ -25,7 +25,18 @@ pub(crate) fn enabled() -> bool {
 
 fn argv(command: &Command) -> Option<Vec<u8>> {
     let mut args = command.get_args();
+    #[cfg(windows)]
+    let launcher = command
+        .get_args()
+        .next()
+        .is_some_and(|arg| arg == crate::platform::windows::git::LAUNCH);
+    #[cfg(unix)]
+    let launcher = false;
     let program = match command.get_program().as_bytes() {
+        _ if launcher => {
+            args.next();
+            std::ffi::OsStr::new("git.exe")
+        }
         b"/usr/bin/sandbox-exec" => {
             // Skip the launcher and its profile. Record the actual Git argv.
             if args.next()? != "-p" {

@@ -75,14 +75,16 @@ impl Browser {
                 .is_ok_and(|metadata| metadata.is_file())
         });
         let modified_blob = at_head && pane.format == Format::Blob && regular && {
-            let output = self
+            #[cfg(unix)]
+            let mut status = self.context.literal_path_command(
+                ["-c", "core.fsmonitor=false", "status", "--porcelain"],
+                [root.as_ref().unwrap().join(path)],
+            );
+            #[cfg(windows)]
+            let mut status = self
                 .context
-                .literal_path_command(
-                    ["-c", "core.fsmonitor=false", "status", "--porcelain"],
-                    [root.as_ref().unwrap().join(path)],
-                )
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .traced_output()?;
+                .literal_path_command(["status", "--porcelain"], [path]);
+            let output = status.env("GIT_OPTIONAL_LOCKS", "0").traced_output()?;
             !output.status.success() || !output.stdout.is_empty()
         };
         let historical = history
@@ -90,6 +92,9 @@ impl Browser {
         let editor = std::env::var_os("TIG_EDITOR")
             .or_else(|| std::env::var_os("GIT_EDITOR"))
             .or_else(|| {
+                if cfg!(windows) {
+                    return None;
+                }
                 let output = self
                     .context
                     .command(["config", "--get", "core.editor"], false)
@@ -101,7 +106,7 @@ impl Browser {
             })
             .or_else(|| std::env::var_os("VISUAL"))
             .or_else(|| std::env::var_os("EDITOR"))
-            .unwrap_or_else(|| "vi".into());
+            .unwrap_or_else(|| if cfg!(windows) { "notepad.exe" } else { "vi" }.into());
         if editor.is_empty() {
             return Err(io::Error::other("Editor command is empty"));
         }
@@ -152,6 +157,11 @@ impl Browser {
                     path.display()
                 )));
             }
+            #[cfg(windows)]
+            {
+                crate::platform::windows::git::editable_path(root.as_ref().unwrap(), path)?
+            }
+            #[cfg(unix)]
             if matches!(path.as_os_str().as_bytes().first(), Some(b'-' | b'+')) {
                 Path::new(".").join(path)
             } else {

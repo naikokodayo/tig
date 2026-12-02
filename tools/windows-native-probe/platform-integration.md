@@ -1,5 +1,7 @@
 # Windows 后端接入与验收
 
+本文保留 `72cc40c0` 阶段的接线与证据。仓库读取及原生 CI 的最新入口见 [Windows 本地仓库读取策略](repository-policy.md)。
+
 Windows 分支从探针提交 `1aac851c` 继续。平台实现位于 `src/platform/windows`，两个 Cargo 二进制继续共用 CLI、Browser、NSH 渲染和 Git 请求接口。Windows 控制台模式、代码页、光标与备用屏由宿主管理。控制台输入和唤醒事件用 `WaitForMultipleObjects` 调度，pager 保留原始 stdin，管道根据 Win32 可用字节及 EOF 读取。
 
 ## 能力与边界

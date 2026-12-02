@@ -956,7 +956,7 @@ impl Browser {
         #[cfg(unix)]
         let repo = self.context.discover()?;
         #[cfg(windows)]
-        let repo: Option<crate::git::Repo> = None;
+        let repo = self.context.discover().ok().flatten();
         let root = repo
             .as_ref()
             .and_then(|repo| repo.work_tree.clone())

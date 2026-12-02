@@ -12,6 +12,7 @@ use std::{
 };
 
 pub(crate) mod console;
+pub(crate) mod git;
 pub(crate) mod job;
 pub(crate) mod temp;
 
@@ -45,17 +46,11 @@ impl OsStringExt for OsString {
     }
 }
 
-pub(crate) const UNSANDBOXED_GIT: &str = "git.exe\0";
-pub(crate) const UNSANDBOXED_HELPER: &str = "read-only helper\0";
-
 pub(crate) fn check_spawn(command: &Command) -> io::Result<()> {
-    if matches!(
-        command.get_program().to_str(),
-        Some(UNSANDBOXED_GIT | UNSANDBOXED_HELPER)
-    ) {
+    if command.get_program() == git::HELPER {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Git read-only isolation is unavailable on Windows",
+            "Automatic Git helpers are disabled on Windows",
         ));
     }
     Ok(())
@@ -182,29 +177,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn readonly_git_and_helpers_cannot_spawn() {
-        use crate::git::{trace::TraceCommand as _, Context};
-        let context = Context::new(std::env::current_dir().unwrap());
+    fn readonly_helpers_cannot_spawn() {
+        let context = crate::git::Context::new(std::env::current_dir().unwrap());
         assert_eq!(
-            context
-                .command(["status"], false)
-                .traced_output()
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::Unsupported
-        );
-        assert_eq!(
-            context
-                .read_only_command(["status"])
-                .traced_spawn()
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::Unsupported
-        );
-        assert_eq!(
-            context
-                .sandboxed_command("helper.exe")
-                .traced_status()
+            check_spawn(&context.sandboxed_command("helper.exe"))
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Unsupported

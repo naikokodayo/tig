@@ -3,13 +3,15 @@
 
 use std::{
     ffi::OsStr,
-    fs::File,
+    fs::{self, File, OpenOptions},
     io::{self, pipe, Read, Write},
     mem::size_of,
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     ptr::{null, null_mut},
     sync::mpsc::{self, Receiver},
     thread,
@@ -83,16 +85,25 @@ fn inherited_pipe() -> io::Result<(File, File)> {
     }
 }
 
-fn child(exe: &OsStr, console: &Console, stdin: &File, stdout: &File) -> io::Result<Process> {
+fn child(
+    exe: &Path,
+    arguments: &str,
+    console: &Console,
+    stdio: Option<(&File, &File)>,
+    cwd: Option<&Path>,
+    extra_env: &[(&str, &OsStr)],
+) -> io::Result<Process> {
     let mut size = 0;
+    let count = if stdio.is_some() { 2 } else { 1 };
     // SAFETY: the null pointer is the documented sizing query.
-    unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size) };
+    unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
     let mut storage = vec![0_usize; size.div_ceil(size_of::<usize>())];
     let list = storage.as_mut_ptr().cast();
     // SAFETY: storage is aligned and has at least the requested byte length.
-    unsafe { ok(InitializeProcThreadAttributeList(list, 2, 0, &mut size))? };
+    unsafe { ok(InitializeProcThreadAttributeList(list, count, 0, &mut size))? };
     let _attrs = Attributes(storage);
-    let handles: [HANDLE; 2] = [stdin.as_raw_handle(), stdout.as_raw_handle()];
+    let handles: Option<[HANDLE; 2]> =
+        stdio.map(|(stdin, stdout)| [stdin.as_raw_handle(), stdout.as_raw_handle()]);
     // SAFETY: the pseudoconsole and the inherited handle list outlive CreateProcessW.
     unsafe {
         ok(UpdateProcThreadAttribute(
@@ -104,34 +115,50 @@ fn child(exe: &OsStr, console: &Console, stdin: &File, stdout: &File) -> io::Res
             null_mut(),
             null(),
         ))?;
-        ok(UpdateProcThreadAttribute(
-            list,
-            0,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-            handles.as_ptr().cast(),
-            size_of::<[HANDLE; 2]>(),
-            null_mut(),
-            null(),
-        ))?;
+        if let Some(handles) = &handles {
+            ok(UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr().cast(),
+                size_of::<[HANDLE; 2]>(),
+                null_mut(),
+                null(),
+            ))?;
+        }
     }
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = handles[0];
-    startup.StartupInfo.hStdOutput = handles[1];
-    startup.StartupInfo.hStdError = handles[1];
+    if let Some(handles) = &handles {
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = handles[0];
+        startup.StartupInfo.hStdOutput = handles[1];
+        startup.StartupInfo.hStdError = handles[1];
+    }
     startup.lpAttributeList = list;
     let mut process = PROCESS_INFORMATION::default();
-    let exe: Vec<_> = exe.encode_wide().chain([0]).collect();
+    let exe: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let mut command_line = [b'"' as u16]
+        .into_iter()
+        .chain(exe[..exe.len() - 1].iter().copied())
+        .chain([b'"' as u16, b' ' as u16])
+        .chain(arguments.encode_utf16())
+        .chain([0])
+        .collect::<Vec<_>>();
+    let directory: Option<Vec<_>> =
+        cwd.map(|path| path.as_os_str().encode_wide().chain([0]).collect());
     let home = std::env::temp_dir().join(format!("tig-conpty-no-home-{}", std::process::id()));
     let system = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
     let mut environment = Vec::new();
-    for (key, value) in [
+    let mut vars = vec![
         ("HOME", home.as_os_str()),
         ("SystemRoot", system.as_os_str()),
         ("TIGRC_SYSTEM", OsStr::new("")),
         ("TIGRC_USER", OsStr::new("")),
-    ] {
+    ];
+    vars.extend_from_slice(extra_env);
+    vars.sort_unstable_by_key(|(key, _)| key.to_ascii_uppercase());
+    for (key, value) in vars {
         environment.extend(
             key.encode_utf16()
                 .chain([b'=' as u16])
@@ -144,13 +171,13 @@ fn child(exe: &OsStr, console: &Console, stdin: &File, stdout: &File) -> io::Res
     unsafe {
         ok(CreateProcessW(
             exe.as_ptr(),
-            null_mut(),
+            command_line.as_mut_ptr(),
             null(),
             null(),
-            1,
+            i32::from(handles.is_some()),
             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),
-            null(),
+            directory.as_ref().map_or(null(), |path| path.as_ptr()),
             &startup.StartupInfo,
             &mut process,
         ))?;
@@ -180,8 +207,8 @@ fn contains_pager_row(screen: &[u8]) -> bool {
         .all(|fragment| text.contains(fragment))
 }
 
-fn pager_with_key(key: &[u8], expected_exit: u32) -> io::Result<()> {
-    let (input, mut keyboard) = pipe()?;
+fn open_console() -> io::Result<(Console, io::PipeWriter, Receiver<Vec<u8>>)> {
+    let (input, keyboard) = pipe()?;
     let (screen, output) = pipe()?;
     let screen = drain(screen);
     let mut raw = 0;
@@ -198,7 +225,11 @@ fn pager_with_key(key: &[u8], expected_exit: u32) -> io::Result<()> {
     assert!(status >= 0, "CreatePseudoConsole HRESULT {status:#x}");
     let console = Console(raw);
     drop((input, output));
+    Ok((console, keyboard, screen))
+}
 
+fn pager_with_key(key: &[u8], expected_exit: u32) -> io::Result<()> {
+    let (console, mut keyboard, screen) = open_console()?;
     let (stdin, mut text) = inherited_pipe()?;
     let (log, stdout) = inherited_pipe()?;
     // SAFETY: clear inheritance for the two parent-only handles.
@@ -216,10 +247,12 @@ fn pager_with_key(key: &[u8], expected_exit: u32) -> io::Result<()> {
     }
     let log = drain(log);
     let process = child(
-        OsStr::new(env!("CARGO_BIN_EXE_tig")),
+        &bin("tig"),
+        "",
         &console,
-        &stdin,
-        &stdout,
+        Some((&stdin, &stdout)),
+        None,
+        &[],
     )?;
     drop((stdin, stdout));
     text.write_all("pager 界 row\n".as_bytes())?;
@@ -268,11 +301,271 @@ fn pager_ctrl_c_exits_with_interrupt_status() -> io::Result<()> {
 
 #[test]
 fn pick_version_preserves_stderr_and_failure_contract() -> io::Result<()> {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_tig-pick"))
-        .arg("--version")
-        .output()?;
+    let result = Command::new(bin("tig-pick")).arg("--version").output()?;
     assert_eq!(result.status.code(), Some(1));
     assert!(result.stdout.is_empty());
     assert!(result.stderr.starts_with(b"tig version "));
+    Ok(())
+}
+
+fn bin(name: &str) -> PathBuf {
+    if let Some(dir) = std::env::var_os("TIG_NATIVE_BINDIR") {
+        return PathBuf::from(dir).join(format!("{name}.exe"));
+    }
+    match name {
+        "tig" => env!("CARGO_BIN_EXE_tig").into(),
+        "tig-pick" => env!("CARGO_BIN_EXE_tig-pick").into(),
+        _ => unreachable!(),
+    }
+}
+
+fn git_exe() -> io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("TIG_NATIVE_GIT") {
+        let path = PathBuf::from(path);
+        if path.is_absolute() && path.is_file() {
+            return Ok(path);
+        }
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|part| part.is_absolute())
+        .map(|dir| dir.join("git.exe"))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            io::Error::other("set TIG_NATIVE_GIT to an absolute Git for Windows executable")
+        })
+}
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> io::Result<Self> {
+        for id in 0..64 {
+            let root =
+                std::env::temp_dir().join(format!("tig NTFS 界 {} {id}", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => return Ok(Self(root)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture_git(exe: &Path, cwd: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+    let output = Command::new(exe)
+        .current_dir(cwd)
+        .env_clear()
+        .env(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?,
+        )
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "user.name=Tig Test",
+            "-c",
+            "user.email=tig@example.invalid",
+        ])
+        .args(args)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output.stdout)
+}
+
+fn snapshot(root: &Path) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+    fn collect(root: &Path, dir: &Path, result: &mut Vec<(PathBuf, Vec<u8>)>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                collect(root, &path, result)?;
+            } else {
+                result.push((
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(&path)?,
+                ));
+            }
+        }
+        Ok(())
+    }
+    let mut result = Vec::new();
+    collect(root, root, &mut result)?;
+    result.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(result)
+}
+
+fn wait_screen(screen: &Receiver<Vec<u8>>, seen: &mut Vec<u8>, expected: &str) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !String::from_utf8_lossy(seen).contains(expected) {
+        let chunk = screen
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| {
+                io::Error::other(format!(
+                    "waiting for {expected:?}: {error}; screen={:?}",
+                    String::from_utf8_lossy(seen)
+                ))
+            })?;
+        seen.extend(chunk);
+    }
+    Ok(())
+}
+
+fn view_in_conpty(root: &Path, git: &Path, command: &str, expected: &str) -> io::Result<()> {
+    let (console, mut keyboard, screen) = open_console()?;
+    let process = child(
+        &bin("tig").canonicalize()?,
+        command,
+        &console,
+        None,
+        Some(root),
+        &[("TIG_NATIVE_GIT", git.as_os_str())],
+    )?;
+    wait_screen(&screen, &mut Vec::new(), expected)?;
+    keyboard.write_all(b"q")?;
+    let mut exit = 1;
+    // SAFETY: the child and exit-code output remain live for both calls.
+    unsafe {
+        assert_eq!(
+            WaitForSingleObject(process.0.as_raw_handle(), 10_000),
+            WAIT_OBJECT_0
+        );
+        ok(GetExitCodeProcess(process.0.as_raw_handle(), &mut exit))?;
+    }
+    assert_eq!(exit, 0);
+    Ok(())
+}
+
+#[test]
+fn repository_pick_status_diff_and_no_write_controls() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let root = &fixture.0;
+    let git = git_exe()?;
+    assert!(
+        String::from_utf8_lossy(&fixture_git(&git, root, &["--version"])?)
+            .starts_with("git version ")
+    );
+    fixture_git(&git, root, &["init", "-q"])?;
+    fs::write(root.join("文件.txt"), b"tracked before\n")?;
+    fixture_git(&git, root, &["add", "--", "文件.txt"])?;
+    fixture_git(&git, root, &["commit", "-qm", "TIG-CONPTY-HEAD"])?;
+    let oid = String::from_utf8(fixture_git(&git, root, &["rev-parse", "HEAD"])?)
+        .map_err(io::Error::other)?;
+    let oid = oid.trim();
+    assert_eq!(oid.len(), 40);
+    assert!(oid.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let before = snapshot(root)?;
+
+    let (console, mut keyboard, screen) = open_console()?;
+    let pick = bin("tig-pick").canonicalize()?;
+    let process = child(
+        &std::env::current_exe()?,
+        "--ignored --exact pick_and_restore_fixture --nocapture",
+        &console,
+        None,
+        Some(root),
+        &[
+            ("TIG_NATIVE_GIT", git.as_os_str()),
+            ("TIG_CONPTY_PICK_EXE", pick.as_os_str()),
+        ],
+    )?;
+    let mut seen = Vec::new();
+    wait_screen(&screen, &mut seen, "TIG-CONPTY-HEAD")?;
+    keyboard.write_all(b"\r")?;
+    wait_screen(&screen, &mut seen, &format!("TIG-PICK:{oid}"))?;
+    wait_screen(&screen, &mut seen, "TIG-MODES-RESTORED")?;
+    let mut exit = 1;
+    // SAFETY: the test wrapper handle remains live until after both process operations.
+    unsafe {
+        assert_eq!(
+            WaitForSingleObject(process.0.as_raw_handle(), 10_000),
+            WAIT_OBJECT_0
+        );
+        ok(GetExitCodeProcess(process.0.as_raw_handle(), &mut exit))?;
+    }
+    assert_eq!(exit, 0);
+    assert_eq!(snapshot(root)?, before);
+
+    fs::write(root.join("文件.txt"), b"tracked after\n")?;
+    let before = snapshot(root)?;
+    let read = |args: &[&str]| {
+        Command::new(bin("tig"))
+            .current_dir(root)
+            .env("TIG_NATIVE_GIT", &git)
+            .env_remove("GIT_WORK_TREE")
+            .arg("--internal-windows-git-read")
+            .args(args)
+            .output()
+    };
+    let status = read(&["status", "--porcelain=v2", "--"])?;
+    assert!(status.status.success(), "{:?}", status);
+    assert!(status.stdout.starts_with(b"1 .M "));
+    let diff = read(&["diff", "--no-color", "--"])?;
+    assert!(diff.status.success(), "{:?}", diff);
+    assert!(String::from_utf8_lossy(&diff.stdout).contains("+tracked after"));
+    view_in_conpty(root, &git, "status", ".txt")?;
+    view_in_conpty(root, &git, "show", "tracked before")?;
+    assert!(!read(&["diff", "--output=unexpected", "--"])?
+        .status
+        .success());
+    assert_eq!(snapshot(root)?, before);
+
+    fs::write(root.join(".gitattributes"), b"* filter=probe\n")?;
+    let outside = Fixture::new()?;
+    let canary = outside.0.join("outside-canary");
+    fs::write(&canary, b"unchanged\n")?;
+    let helper = format!(
+        "echo unexpected > \"{}\"",
+        canary.to_string_lossy().replace('\\', "/")
+    );
+    fixture_git(&git, root, &["config", "filter.probe.clean", &helper])?;
+    let before = snapshot(root)?;
+    let rejected = read(&["status", "--porcelain=v2", "--"])?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("filter.probe.clean"));
+    assert_eq!(fs::read(&canary)?, b"unchanged\n");
+    assert_eq!(snapshot(root)?, before);
+    Ok(())
+}
+
+#[test]
+#[ignore = "launched inside the repository ConPTY test"]
+fn pick_and_restore_fixture() -> io::Result<()> {
+    let Some(exe) = std::env::var_os("TIG_CONPTY_PICK_EXE") else {
+        return Ok(());
+    };
+    use windows_sys::Win32::System::Console::{GetConsoleMode, GetConsoleOutputCP};
+    let input = OpenOptions::new().read(true).open("CONIN$")?;
+    let output = OpenOptions::new().read(true).open("CONOUT$")?;
+    let modes = || -> io::Result<(u32, u32, u32)> {
+        let (mut read, mut write) = (0, 0);
+        // SAFETY: both console files and the mode output variables are live.
+        unsafe {
+            ok(GetConsoleMode(input.as_raw_handle(), &mut read))?;
+            ok(GetConsoleMode(output.as_raw_handle(), &mut write))?;
+            Ok((read, write, GetConsoleOutputCP()))
+        }
+    };
+    let before = modes()?;
+    let result = Command::new(exe).stdin(Stdio::inherit()).output()?;
+    assert!(result.status.success(), "{:?}", result);
+    assert_eq!(modes()?, before);
+    println!(
+        "TIG-PICK:{}",
+        String::from_utf8_lossy(&result.stdout).trim()
+    );
+    println!("TIG-MODES-RESTORED");
     Ok(())
 }

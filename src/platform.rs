@@ -10,6 +10,9 @@ pub(crate) use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 #[cfg(windows)]
 pub(crate) mod windows;
+#[cfg(any(windows, test))]
+#[path = "platform/windows/git_policy.rs"]
+mod windows_git_policy;
 #[cfg(unix)]
 pub(crate) fn duplicate_stdin() -> io::Result<File> {
     use std::os::fd::AsFd;

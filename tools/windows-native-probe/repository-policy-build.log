@@ -1,0 +1,64 @@
+Windows repository policy cross-build on Apple Silicon. No Windows executable was run.
+Paths under the temporary toolchain/build directory are represented as $scratch.
+
+$ git rev-parse HEAD
+72cc40c0e44e05e9995b27b22a15592de492e009
+
+$ uname -sm; rustc -V; x86_64-w64-mingw32-clang --version
+Darwin arm64
+rustc 1.97.0 (2d8144b78 2026-07-07)
+clang version 22.1.8 (https://github.com/llvm/llvm-project.git ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)
+Target: x86_64-w64-windows-gnu
+Thread model: posix
+InstalledDir: /private$scratch/llvm-mingw-20260616-ucrt-macos-universal/bin
+Configuration file: /private$scratch/llvm-mingw-20260616-ucrt-macos-universal/bin/x86_64-w64-windows-gnu.cfg
+
+### x86_64-pc-windows-gnullvm
+$ export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang AR_x86_64_pc_windows_gnullvm=llvm-ar CARGO_TARGET_DIR="$scratch/gnullvm-x86_64"
+$ cargo build --locked --offline -j 3 --target x86_64-pc-windows-gnullvm --bin tig --bin tig-pick --config "target.x86_64-pc-windows-gnullvm.linker='x86_64-w64-mingw32-clang'"
+   Compiling tig v0.1.0 ($repo)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 15.35s
+build exit=0
+$ cargo test --no-run --test windows_conpty --locked --offline -j 3 --target x86_64-pc-windows-gnullvm --bin tig --bin tig-pick --config "target.x86_64-pc-windows-gnullvm.linker='x86_64-w64-mingw32-clang'"
+   Compiling tig v0.1.0 ($repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.77s
+  Executable unittests src/main.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/tig-b648702e583c7930.exe)
+  Executable unittests src/bin/tig-pick.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/tig_pick-5825dffd11bf44bc.exe)
+  Executable tests/windows_conpty.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/windows_conpty-ae009f6eda0ce97b.exe)
+test link exit=0
+$ file tig.exe tig-pick.exe windows_conpty-*.exe
+$scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/tig.exe:                                  PE32+ executable (console) x86-64, for MS Windows
+$scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/tig-pick.exe:                             PE32+ executable (console) x86-64, for MS Windows
+$scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/windows_conpty-ae009f6eda0ce97b.exe: PE32+ executable (console) x86-64, for MS Windows
+
+### aarch64-pc-windows-gnullvm
+$ export CC_aarch64_pc_windows_gnullvm=aarch64-w64-mingw32-clang AR_aarch64_pc_windows_gnullvm=llvm-ar CARGO_TARGET_DIR="$scratch/gnullvm-aarch64"
+$ cargo build --locked --offline -j 3 --target aarch64-pc-windows-gnullvm --bin tig --bin tig-pick --config "target.aarch64-pc-windows-gnullvm.linker='aarch64-w64-mingw32-clang'"
+   Compiling tig v0.1.0 ($repo)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.85s
+build exit=0
+$ cargo test --no-run --test windows_conpty --locked --offline -j 3 --target aarch64-pc-windows-gnullvm --bin tig --bin tig-pick --config "target.aarch64-pc-windows-gnullvm.linker='aarch64-w64-mingw32-clang'"
+   Compiling tig v0.1.0 ($repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.10s
+  Executable unittests src/main.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/tig-e1e1d3fcc8af758d.exe)
+  Executable unittests src/bin/tig-pick.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/tig_pick-bfcbb3d0e2e8a5c2.exe)
+  Executable tests/windows_conpty.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/windows_conpty-7cd5b1eff010056d.exe)
+test link exit=0
+$ file tig.exe tig-pick.exe windows_conpty-*.exe
+$scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/tig.exe:                                  PE32+ executable (console) Aarch64, for MS Windows
+$scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/tig-pick.exe:                             PE32+ executable (console) Aarch64, for MS Windows
+$scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/windows_conpty-7cd5b1eff010056d.exe: PE32+ executable (console) Aarch64, for MS Windows
+
+$ CARGO_TARGET_DIR="$scratch/probe-host" cargo test --locked --offline -j 2 --bin tig --bin tig-pick
+     Running unittests src/main.rs ($scratch/probe-host/debug/deps/tig-8087726a273ed4fe)
+test platform::windows_git_policy::tests::admits_builtins_and_refuses_helper_and_write_options ... ok
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s
+     Running unittests src/bin/tig-pick.rs ($scratch/probe-host/debug/deps/tig_pick-312d93faba5b62e1)
+test platform::windows_git_policy::tests::admits_builtins_and_refuses_helper_and_write_options ... ok
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.55s
+macOS tests exit=0
+
+Host-only isolated Git CLI protocol spot check
+macOS Git protocol check: git version 2.50.1 (Apple Git-155)
+config key records: ['core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates', 'core.ignorecase', 'core.precomposeunicode']
+rev-list OID framing, commit show, porcelain status and diff: passed on macOS Git

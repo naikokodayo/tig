@@ -60,6 +60,11 @@ impl Browser {
     }
 
     fn prepare_stage_write(&self, request: &[u8], width: usize) -> io::Result<WriteSelection> {
+        if cfg!(windows) {
+            return Err(invalid(
+                "Index and worktree mutations are not enabled on Windows",
+            ));
+        }
         let pane = self.panes[self.focus].as_ref().unwrap();
         let status = self
             .stage_status()
