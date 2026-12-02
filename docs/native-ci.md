@@ -1,6 +1,6 @@
 # 原生构建和归档验收
 
-基线为 `ebe6ac3866dfb4b0bfb5552e650e2038a792ebfd`。新增的 [Native package acceptance](../.github/workflows/native.yml) 可用 `workflow_dispatch` 手动选择平台组，也可由同一仓库的工作流通过 `workflow_call` 调用。默认组为 `macos-arm64`。既有 [macOS arm64 CI](../.github/workflows/macos.yml) 的 push、pull_request 和完整 K02 验收使用原流程。发布前仍须通过 K02。
+基线为 `ebe6ac3866dfb4b0bfb5552e650e2038a792ebfd`。新增的 [Native package acceptance](../.github/workflows/native.yml) 可用 `workflow_dispatch` 手动选择平台组，也可由同一仓库的工作流通过 `workflow_call` 调用。默认组为 `macos-arm64`。推送到 `ci/tig-cross-platform-validation` 或其 `/` 下的分支时运行全矩阵。既有 [macOS arm64 CI](../.github/workflows/macos.yml) 的 push、pull_request 和完整 K02 验收使用原流程。发布前仍须通过 K02。
 
 截至 2026-12-02，GitHub 标准 hosted runner 标签与 Rust 1.97.0 的工具链对应如下。六个目标对应的完整 Rust 主机包均从 Rust 官方分发地址收到 HTTP 200，远端工具链安装和编译由相应作业实际验证。[GitHub runner 标签](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) · [Rust 1.97.0 发布说明](https://blog.rust-lang.org/2026/07/09/Rust-1.97.0/) · [Rust 1.97.0 分发清单](https://static.rust-lang.org/dist/channel-rust-1.97.0.toml)
 
@@ -16,7 +16,11 @@
 
 ## 平台实现接入
 
-本分支已放开 macOS 的架构编译门。Linux 组依赖 Linux 运行时及 `tools/p01` 的 Linux PTY 支持。Windows 组依赖 Windows 运行时和 Rust ConPTY 驱动，约定清单位于 `tools/native-conpty/Cargo.toml`，有一个默认可执行入口及锁文件。宿主以对应 MSVC 目标执行 `cargo run --locked --release`，依次传入解包后的 `tig.exe`、`tig-pick.exe`、隔离仓库目录及证据目录。驱动通过真实 ConPTY 等待 `p01-small` 标题，发送退出键及 Enter，验证子进程退出与会话恢复，并保存 `tig.pty`、`tig-pick.pty` 和独立的 `tig-pick.stdout`。入口复核标题及提交 ID。缺少驱动或验证失败时均无候选归档。
+双父合并 `58e8b6a03d8df052efcd96dbd249c04ab204d7a4` 保留 macOS arm64、Intel 以及 little-endian Linux arm64、x86_64 的编译门。Linux 复用同一 Rust PTY 驱动。Ubuntu 作业安装 `bubblewrap` 和提供 tinfo 链接文件的 `libncurses-dev`，先以普通 runner 用户验证实际 namespace 和只读隔离。预检失败会阻止验收与归档上传。系统级 AppArmor 和 userns 设置不需要调整。[Ubuntu Bubblewrap](https://packages.ubuntu.com/noble/admin/bubblewrap) · [Ubuntu ncurses 开发包](https://packages.ubuntu.com/noble/libncurses-dev)
+
+Windows 用 `Get-Command git.exe` 解析实际 Git 路径，核验 PE 架构并以绝对路径设置 `TIG_NATIVE_GIT`。首次执行两产品单测及 Rust 的 `windows_conpty` 集成测试，然后安装、归档、解包和核验。第二轮只串行复跑 `windows_conpty`，复用同一 Cargo target 目录并传入指向解包目录的 `TIG_NATIVE_BINDIR`。测试创建独立夹具并验证输出、退出和会话恢复。原生 Git、VC 工具链或 Windows SDK 不可用时，作业失败，候选归档不上传。两轮日志分别保存，原生 Windows runner 尚待实测。
+
+Intel 两个原生 runner 在打包与 PTY 验收后执行完整 K02。入口读取实际 `brew --prefix`，检查 C 和 Rust 产物均为 x86_64，并核对 K02 的生产 SHA 与发布标记。两侧使用同一冻结 C 归档，Rust 从当次检出的生产 SHA 归档重新构建。严格 PTY 配对在整个子进程生命周期保持输入打开。arm64 原工作流继续使用其原有完整 K02。
 
 ## 本地复跑
 
@@ -31,6 +35,8 @@ RUNNER_TEMP="$native_work" CARGO_TARGET_DIR="$native_work/target" \
 ```
 
 本机 arm64 复跑通过双产品各 37 项 release 测试、历史及 diff、status、选择器、终端恢复、卸载及归档 SHA-256 校验。日志、PTY 证据和归档见 `/tmp/tig-native-sh.N3Kw5H`。`actionlint 1.7.12`、Bash 语法检查及 Rust 格式检查通过。
+
+双父合并的原生 arm64 完整 K02 也通过，`release-passed` 逐字节对应合并 SHA。归档和分类证据见 `/tmp/tig-merge-intel.5dMyfH/arm-full`。同一版本的无 Python 打包复跑见 `/tmp/tig-merge-intel.5dMyfH/arm-package-final`。
 
 ## Intel 二进制的 Rosetta 实测
 
@@ -52,5 +58,9 @@ intel_bin="$intel_target/x86_64-apple-darwin/release"
 ```
 
 原始 `k02.rs` 双侧各记录 158 个冻结脚本，运行器退出 1。arm64 C 参考通过 591 条断言，Rosetta 候选通过 581 条。候选在 `filter-args` 和 `show-changes` 共失败 5 条断言，`search-preload` 跳过，`status/file-filter` 的脚本退出 1。另有 `show-changes` 超时记录，归因仍需在相同测试模式及原生 Intel runner 上复核。逐脚本结果见 `/tmp/tig-intel-check.3LqxP9/original-suite/results.tsv`。
+
+双父合并后以同一 x86_64 二进制单独复跑 `show-changes`。关闭输入时通过 6 项，10 秒超时并缺最后三张屏幕。保留输入的首轮通过 8 项，超时发生在冲突屏幕之后、最后的 refs 屏幕之前。保持同一原始 10 秒阈值重跑通过全部 9 项，完整严格配对也通过全部 9 项。30 秒加 trace 的单独诊断同样通过，确认最后阶段完成了 refs 查询、历史和 status 重载。现有证据定位到 Rosetta 样本的时间敏感性，原断言与工作流的超时均保留。样本见 `/tmp/tig-merge-intel.5dMyfH/show-*`。
+
+合并后的正式输入模式使用 `k02-release --strict-clean-pty RUN_DIR TIG TEST_GRAPH`。arm64 C 参考和 Rosetta 候选各运行 158 个冻结脚本，通过断言分别为 591 和 583。原始配对退出 1，三个既有差分分别是 `filter-args` 的两条 Git trace、`status/file-filter` 的四条未到达 trace，以及 `search-preload` 的 Readline 跳过。用同一 K02 分类器与 x86_64 Rust PTY 驱动复核，前两项通过 Git argv 与屏幕补证，Readline 项通过正向 PTY 和两项负控，最终分类为 153 项原断言通过、2 项原版同样跳过、2 项 trace 补证及 1 项 PTY 补证。诊断分类器的出口为 0，证据位于 `/tmp/tig-merge-intel.5dMyfH/{strict/results.tsv,proofs/release.tsv}`。
 
 `/usr/bin/arch -x86_64 /usr/sbin/sysctl -n sysctl.proc_translated` 在该主机返回 `1`，原生打包入口会拒绝这种运行方式。Intel 候选仍需在上述两个原生 Intel runner 验收。完整 arm64 K02 的执行记录见现有 [macOS 发布说明](macos-release.md)。

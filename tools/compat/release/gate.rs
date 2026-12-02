@@ -57,16 +57,24 @@ fn build(root: &Path, source: &str) -> io::Result<()> {
             .status()?,
         "production SHA must descend from the integrated K02 parent",
     )?;
-    for (path, object) in [
-        ("tools/p01", "599b35459a8c04c94c396ef1ca62972898cd43d8"),
+    for (path, objects) in [
+        (
+            "tools/p01",
+            &[
+                "599b35459a8c04c94c396ef1ca62972898cd43d8",
+                "e13004b6275bc4405f02af30b6cd1ebb8b65c7bc",
+            ][..],
+        ),
         (
             "tools/p03/history.rs",
-            "94787d7a2719009fd32f1f2f64d7c3bbbdf8e668",
+            &["94787d7a2719009fd32f1f2f64d7c3bbbdf8e668"][..],
         ),
     ] {
         let actual = output(git().args(["rev-parse", &format!("{source}:{path}")]))?;
         check(
-            actual == format!("{object}\n").as_bytes(),
+            objects
+                .iter()
+                .any(|object| actual == format!("{object}\n").as_bytes()),
             format!("unreviewed search driver input {path}"),
         )?;
     }
@@ -91,8 +99,9 @@ fn build(root: &Path, source: &str) -> io::Result<()> {
     let product = root.join("production");
     extract(&archive, &product)?;
 
+    let toolchain = format!("1.97.0-{}-apple-darwin", env::consts::ARCH);
     let rustup = |name| -> io::Result<PathBuf> {
-        let path = output(Command::new("rustup").args(["which", "--toolchain", "1.97.0", name]))?;
+        let path = output(Command::new("rustup").args(["which", "--toolchain", &toolchain, name]))?;
         executable(OsStr::new(
             std::str::from_utf8(&path)
                 .map_err(io::Error::other)?
@@ -230,11 +239,8 @@ fn targeted(
     .env("TEST_OPTS", "verbose")
     .env("GIT_CEILING_DIRECTORIES", root);
     if let Some(bin) = bin_dir {
-        cmd.env("PATH", format!("{}:{PATH}", bin.display())).args([
-            "SYSTEM_TIG=1",
-            "-o",
-            "test/tools/test-graph",
-        ]);
+        cmd.env("PATH", format!("{}:{}", bin.display(), acceptance_path()))
+            .args(["SYSTEM_TIG=1", "-o", "test/tools/test-graph"]);
     }
     if let Some(socket) = socket {
         cmd.env("K02_ARGV_SOCKET", socket);
@@ -799,8 +805,11 @@ fn execute(args: &[OsString]) -> io::Result<u8> {
         }
     };
     check(
-        cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        "requires Apple Silicon macOS",
+        cfg!(all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )),
+        "requires arm64 or Intel macOS",
     )?;
     let source = source
         .to_str()

@@ -1,6 +1,10 @@
 name: Native package acceptance
 
 on:
+  push:
+    branches:
+      - ci/tig-cross-platform-validation
+      - 'ci/tig-cross-platform-validation/**'
   workflow_dispatch:
     inputs:
       platform:
@@ -30,7 +34,7 @@ jobs:
     steps:
       - id: runners
         env:
-          PLATFORM: ${{ inputs.platform }}
+          PLATFORM: ${{ inputs.platform || 'all' }}
         run: |
           runners='[
             {"group":"macos-arm64","label":"macos-26","target":"aarch64-apple-darwin"},
@@ -59,12 +63,29 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Prepare and verify Linux isolation
+        if: matrix.group == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap libncurses-dev
+          if ! /usr/bin/bwrap --unshare-all --unshare-user --disable-userns \
+            --die-with-parent --new-session --ro-bind / / --dev /dev --proc /proc \
+            -- /usr/bin/true; then
+            echo 'Linux acceptance requires working Bubblewrap user namespaces on this runner.' >&2
+            exit 1
+          fi
       - name: Test and install with the native Rust 1.97.0 toolchain
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/tig-native-target
         run: bash .github/workflows/native-package.sh
+      - name: Run full native Intel K02 release gate
+        if: matrix.group == 'macos-intel'
+        shell: bash
+        run: bash .github/workflows/native-intel-k02.sh
       - name: Preserve verified release candidates
         uses: actions/upload-artifact@v4
         with:

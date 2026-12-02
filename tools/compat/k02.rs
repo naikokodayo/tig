@@ -12,14 +12,25 @@ const TEST_TREE: &str = "ad43550d792f22dc2ecd3d5725b01ebb2b024fae";
 const ARCHIVE_SHA: &str = "640a70234cfece7443e1d538c439fd3da544b9ea736c157867c8aef90c3e194f";
 const PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
+fn acceptance_path() -> String {
+    match env::var("K02_HOMEBREW_PREFIX") {
+        Ok(prefix) => format!("{prefix}/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
+        Err(_) => PATH.to_owned(),
+    }
+}
+
 fn command(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear()
-        .env("PATH", PATH)
+        .env("PATH", acceptance_path())
         .env("LANG", "en_US.UTF-8")
         .env("TERM", "xterm-256color")
         .env("SHELL", "/bin/sh")
         .env("GIT_CONFIG_NOSYSTEM", "1");
+    if let Some(prefix) = env::var_os("K02_HOMEBREW_PREFIX") {
+        cmd.env("K02_HOMEBREW_PREFIX", &prefix)
+            .env("HOMEBREW_PREFIX", prefix);
+    }
     cmd
 }
 
@@ -271,7 +282,7 @@ fn run_suite(
         } else {
             make.env("K02_WITHOUT_GRAPH", "1");
         }
-        make.env("PATH", format!("{}:{PATH}", bin.display()));
+        make.env("PATH", format!("{}:{}", bin.display(), acceptance_path()));
         make_args.extend(["SYSTEM_TIG=1", "-o", "test/tools/test-graph"]);
     }
     if cfg!(target_os = "macos") {

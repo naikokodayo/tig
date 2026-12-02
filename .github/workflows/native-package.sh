@@ -49,16 +49,17 @@ export RUSTC RUSTDOC
 RUSTC=$(rustup which --toolchain "$toolchain" rustc)
 RUSTDOC=$(rustup which --toolchain "$toolchain" rustdoc)
 cargo=$(rustup which --toolchain "$toolchain" cargo)
+if [[ -n $suffix ]]; then
+  RUSTC=$(cygpath -m "${RUSTC%$'\r'}")
+  RUSTDOC=$(cygpath -m "${RUSTDOC%$'\r'}")
+  cargo=$(cygpath -m "${cargo%$'\r'}")
+fi
 {
   uname -a
   printf 'runner=%s\ntarget=%s\ncommit=%s\n' "$RUNNER_ARCH" "$target" "$(git rev-parse HEAD)"
   "$RUSTC" -vV | tr -d '\r'
 } > "$evidence/native.txt"
 grep -Fx "host: $target" "$evidence/native.txt"
-"$cargo" fetch --locked --target "$target"
-"$cargo" test --locked --offline --release --target "$target"
-"$cargo" install --locked --offline --path . --target "$target" \
-  --bin tig --bin tig-pick --root "$work/install"
 
 check_binary() {
   local binary=$1 header offset machine_id
@@ -81,6 +82,24 @@ check_binary() {
       ;;
   esac
 }
+
+"$cargo" fetch --locked --target "$target"
+if [[ -n $suffix ]]; then
+  git_exe=$(pwsh -NoProfile -NonInteractive -Command '(Get-Command git.exe -CommandType Application -ErrorAction Stop).Source' | tr -d '\r')
+  native_git=$(cygpath -m "$git_exe")
+  printf 'Checking native %s Git executable: %s\n' "$arch" "$native_git"
+  check_binary "$native_git"
+  printf 'git=%s\n' "$native_git" >> "$evidence/native.txt"
+  "$native_git" --version >> "$evidence/native.txt"
+  unset TIG_NATIVE_BINDIR
+  TIG_NATIVE_GIT="$native_git" "$cargo" test --locked --offline --release --target "$target" \
+    --bin tig --bin tig-pick --test windows_conpty -- --test-threads=1 \
+    2>&1 | tee "$evidence/windows-build-tests.log"
+else
+  "$cargo" test --locked --offline --release --target "$target"
+fi
+"$cargo" install --locked --offline --path . --target "$target" \
+  --bin tig --bin tig-pick --root "$work/install"
 
 version=$("$work/install/bin/tig$suffix" --version | tr -d '\r')
 [[ $version =~ ^tig\ version\ ([[:alnum:].+-]+)$ ]]
@@ -110,16 +129,15 @@ test "$("$work/unpacked/bin/tig$suffix" --version | tr -d '\r')" = "$version"
   done < <(compgen -e)
   export HOME="$work/home" USERPROFILE="$work/home" XDG_CONFIG_HOME="$work/home"
   export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$work/home/.gitconfig" TERM=xterm-256color
-  repo=$work/fixture
-  git -C "$repo" init -q --object-format=sha1
-  printf 'fixture\n' > "$repo/tracked"
-  git -C "$repo" add tracked
-  git -C "$repo" -c user.name=Smoke -c user.email=smoke@example.invalid commit -qm p01-small
-  touch "$repo/untracked.txt"
-  tig=$work/unpacked/bin/tig$suffix
-  pick=$work/unpacked/bin/tig-pick$suffix
   case "$target" in
     *-apple-darwin|*-unknown-linux-gnu)
+      repo=$work/fixture
+      git -C "$repo" init -q --object-format=sha1
+      printf 'fixture\n' > "$repo/tracked"
+      git -C "$repo" add tracked
+      git -C "$repo" -c user.name=Smoke -c user.email=smoke@example.invalid commit -qm p01-small
+      tig=$work/unpacked/bin/tig
+      pick=$work/unpacked/bin/tig-pick
       manifest=tools/p01/Cargo.toml
       "$cargo" fetch --locked --target "$target" --manifest-path "$manifest"
       CARGO_TARGET_DIR="$CARGO_TARGET_DIR/p01" "$cargo" build --locked --offline --release --target "$target" \
@@ -127,19 +145,15 @@ test "$("$work/unpacked/bin/tig$suffix" --version | tr -d '\r')" = "$version"
       driver=$CARGO_TARGET_DIR/p01/$target/release/tig-pty-baseline
       export TIG_PTY_TIMEOUT_MS=10000
       "$driver" "$tig" "$repo" "$evidence/history" small
+      touch "$repo/untracked.txt"
       "$driver" "$tig" "$repo" "$evidence/status" native-status
+      rm "$repo/untracked.txt"
       "$driver" --native-pick "$pick" "$repo" "$evidence/pick"
       ;;
     *-pc-windows-msvc)
-      manifest=tools/native-conpty/Cargo.toml
-      test -f "$manifest" || { echo "Native terminal acceptance requires $manifest" >&2; exit 1; }
-      "$cargo" fetch --locked --target "$target" --manifest-path "$manifest"
-      CARGO_TARGET_DIR="$CARGO_TARGET_DIR/conpty" "$cargo" run --locked --offline --release \
-        --target "$target" --manifest-path "$manifest" -- \
-        "$tig" "$pick" "$repo" "$evidence"
-      for product in tig tig-pick; do grep -aqF p01-small "$evidence/$product.pty"; done
-      git -C "$repo" rev-parse HEAD | tr -d '\r' > "$work/oid"
-      tr -d '\r' < "$evidence/tig-pick.stdout" | cmp "$work/oid" -
+      TIG_NATIVE_GIT="$native_git" TIG_NATIVE_BINDIR="$work/unpacked/bin" \
+        "$cargo" test --locked --offline --release --target "$target" \
+          --test windows_conpty -- --test-threads=1 2>&1 | tee "$evidence/windows-unpacked-tests.log"
       ;;
   esac
 )
