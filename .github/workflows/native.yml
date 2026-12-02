@@ -71,9 +71,29 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap libncurses-dev
-          if ! /usr/bin/bwrap --unshare-all --unshare-user --disable-userns \
-            --die-with-parent --new-session --ro-bind / / --dev /dev --proc /proc \
-            -- /usr/bin/true; then
+          probe() {
+            /usr/bin/bwrap --unshare-all --unshare-user --disable-userns \
+              --die-with-parent --new-session --ro-bind / / --dev /dev --proc /proc \
+              -- /usr/bin/true
+          }
+          if probe_output=$(probe 2>&1); then
+            exit 0
+          fi
+          printf '%s\n' "$probe_output" >&2
+          if [[ $probe_output == *'RTM_NEWADDR: Operation not permitted'* ]] &&
+            [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
+            profile_dir=$(mktemp -d)
+            trap 'rm -rf "$profile_dir"' EXIT
+            (
+              cd "$profile_dir"
+              apt-get download apparmor-profiles
+              dpkg-deb -x apparmor-profiles_*.deb .
+            )
+            profile=$profile_dir/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            test -f "$profile"
+            sudo apparmor_parser --replace "$profile"
+          fi
+          if ! probe; then
             echo 'Linux acceptance requires working Bubblewrap user namespaces on this runner.' >&2
             exit 1
           fi

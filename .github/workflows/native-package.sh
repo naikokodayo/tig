@@ -63,19 +63,20 @@ grep -Fx "host: $target" "$evidence/native.txt"
 
 check_binary() {
   local binary=$1 header offset machine_id
-  test -x "$binary"
+  test -x "$binary" || return 1
   case "$target" in
     *-apple-darwin) test "$(lipo -archs "$binary")" = "$machine" ;;
     *-unknown-linux-gnu)
       header=$(od -An -tx1 -N6 "$binary" | tr -d ' \n')
-      test "$header" = 7f454c460201
+      test "$header" = 7f454c460201 || return 1
       machine_id=3e00
       [[ $arch != aarch64 ]] || machine_id=b700
       test "$(od -An -tx1 -j18 -N2 "$binary" | tr -d ' \n')" = "$machine_id"
       ;;
     *-pc-windows-msvc)
-      test "$(od -An -tx1 -N2 "$binary" | tr -d ' \n')" = 4d5a
-      offset=$(od -An -tu4 -j60 -N4 "$binary" | tr -d ' \n')
+      test "$(od -An -tx1 -N2 "$binary" | tr -d ' \n')" = 4d5a || return 1
+      offset=$(od -An -tu4 -j60 -N4 "$binary" | tr -d ' \n') || return 1
+      [[ $offset =~ ^[0-9]+$ ]] || return 1
       machine_id=6486
       [[ $arch != aarch64 ]] || machine_id=64aa
       test "$(od -An -tx1 -j"$offset" -N6 "$binary" | tr -d ' \n')" = "50450000$machine_id"
@@ -83,12 +84,31 @@ check_binary() {
   esac
 }
 
+find_native_git() {
+  local candidates candidate converted version
+  candidates=$(pwsh -NoProfile -NonInteractive -Command \
+    '(Get-Command git.exe -All -CommandType Application -ErrorAction Stop).Source' | tr -d '\r') || return 1
+  while IFS= read -r candidate; do
+    [[ -n $candidate ]] || continue
+    if ! converted=$(cygpath -m "$candidate") || [[ ! $converted =~ ^[A-Za-z]:/ ]]; then
+      printf 'Skipping Git candidate %s: expected an absolute drive path\n' "$candidate" >&2
+    elif ! check_binary "$converted"; then
+      printf 'Skipping Git candidate %s: not an executable %s PE\n' "$converted" "$arch" >&2
+    elif ! version=$("$converted" --version) || [[ $version != 'git version '* ]]; then
+      printf 'Skipping Git candidate %s: git --version failed\n' "$converted" >&2
+    else
+      printf '%s\n' "$version" >&2
+      printf '%s\n' "$converted"
+      return 0
+    fi
+  done <<< "$candidates"
+  printf 'No runnable native %s Git executable found on PATH\n' "$arch" >&2
+  return 1
+}
+
 "$cargo" fetch --locked --target "$target"
 if [[ -n $suffix ]]; then
-  git_exe=$(pwsh -NoProfile -NonInteractive -Command '(Get-Command git.exe -CommandType Application -ErrorAction Stop).Source' | tr -d '\r')
-  native_git=$(cygpath -m "$git_exe")
-  printf 'Checking native %s Git executable: %s\n' "$arch" "$native_git"
-  check_binary "$native_git"
+  native_git=$(find_native_git)
   printf 'git=%s\n' "$native_git" >> "$evidence/native.txt"
   "$native_git" --version >> "$evidence/native.txt"
   unset TIG_NATIVE_BINDIR

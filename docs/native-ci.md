@@ -22,6 +22,13 @@ Windows 用 `Get-Command git.exe` 解析实际 Git 路径，核验 PE 架构并�
 
 Intel 两个原生 runner 在打包与 PTY 验收后执行完整 K02。入口读取实际 `brew --prefix`，检查 C 和 Rust 产物均为 x86_64，并核对 K02 的生产 SHA 与发布标记。两侧使用同一冻结 C 归档，Rust 从当次检出的生产 SHA 归档重新构建。严格 PTY 配对在整个子进程生命周期保持输入打开。arm64 原工作流继续使用其原有完整 K02。
 
+候选运行 [46797827616](https://github.com/naikokodayo/tig/actions/runs/46797827616) 的四个失败作业均停在编译前。
+
+- Windows x64 枚举出 `ucrt64/bin/git.exe` 和 `cmd/git.exe`，ARM64 枚举出 `clangarm64/bin/git.exe` 和 `cmd/git.exe`，均位于 `C:\Program Files\Git`。入口逐行转换带空格的路径、核验 PE 并执行 `git --version`，选用首个可运行的同架构候选。所有候选失败时阻止测试和归档。
+- Ubuntu 24.04 两种架构均报告 `loopback: Failed RTM_NEWADDR: Operation not permitted`。Ubuntu 的默认 userns 规则允许创建 namespace，但会限制其中的 capability。预检只在这一错误且 AppArmor 的 userns 限制为 1 时，从 Noble 的 `apparmor-profiles` 包提取并加载发行版随附的 `bwrap-userns-restrict`。该 profile 绑定 `/usr/bin/bwrap`，允许它完成 namespace 配置，再限制子进程的 capability。加载后用普通 runner 用户重跑同一隔离预检，全局安全设置保持原值。重跑失败会终止作业。[Ubuntu 24.04 userns 规则](https://documentation.ubuntu.com/release-notes/24.04/#unprivileged-user-namespace-restrictions) · [Noble profile 软件包](https://packages.ubuntu.com/noble/apparmor-profiles)
+
+本机用两种架构的 CRLF 候选清单、模拟版本调用及 PE 正负控验证 Windows 选择器；用成功、恢复、仍失败及非预期错误四种预检结果验证 Linux 分支。发行版 profile 已在 Noble 容器通过 parser 检查。四个 GitHub 原生作业仍待重跑。
+
 ## 本地复跑
 
 在 Apple Silicon 主机上从仓库根目录运行。分配独立的 Cargo target 目录，避免与其他工作区的构建共用编译输出。
