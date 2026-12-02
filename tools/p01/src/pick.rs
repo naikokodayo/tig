@@ -182,6 +182,33 @@ pub(super) fn editor() -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn native(binary: &Path, repo: &Path, evidence: &Path) -> io::Result<()> {
+    let binary = binary.canonicalize()?;
+    let repo = repo.canonicalize()?;
+    fs::create_dir(evidence)?;
+    let evidence = evidence.canonicalize()?;
+    let home = evidence.join("home");
+    fs::create_dir(&home)?;
+    let oid = git(&repo, &["rev-parse", "HEAD"])?;
+    Runner {
+        evidence,
+        program: &binary,
+        path: "/usr/bin:/bin".into(),
+        home: &home,
+        xdg: &home,
+        frozen: false,
+    }
+    .case(
+        "select",
+        &repo,
+        Case {
+            keys: &[(b"p01-small", ENTER)],
+            stdout: &oid,
+            ..Case::default()
+        },
+    )
+}
+
 pub(super) fn run(
     wrapper: &Path,
     c_bin: &Path,

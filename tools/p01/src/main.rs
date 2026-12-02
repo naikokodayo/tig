@@ -398,7 +398,9 @@ fn measure(binary: &Path, repo: &Path, evidence: &Path, scenario: &str) -> io::R
             "WIP: Upgrade to",
             Some((Action::Key(b't'), "", "Directory path /common/src/")),
         ),
-        "r05" | "r05-bytes" | "w01" => (&["status"], None, "? untracked.txt", None),
+        "native-status" | "r05" | "r05-bytes" | "w01" => {
+            (&["status"], None, "? untracked.txt", None)
+        }
         "r05-filter" => (
             &["status", "--", "unstaged.txt"],
             None,
@@ -1326,6 +1328,13 @@ fn main() -> io::Result<()> {
         }
     }
     if let [option, baseline, candidate, evidence] = args.as_slice() {
+        if option == "--native-pick" {
+            return pick::native(
+                Path::new(baseline),
+                Path::new(candidate),
+                Path::new(evidence),
+            );
+        }
         if option == "--k01" {
             return k01::run(
                 Path::new(baseline),
@@ -1338,6 +1347,7 @@ fn main() -> io::Result<()> {
         eprintln!("usage: tig-pty-baseline BIN REPO NEW-EVIDENCE-DIR SCENARIO");
         eprintln!("       tig-pty-baseline --c03|--r04|--r05-snapshot|--w02 BIN NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --k01 C_BIN RUST_BIN NEW-EVIDENCE-DIR");
+        eprintln!("       tig-pty-baseline --native-pick PICK_BIN REPO NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --search-history C_BIN RUST_BIN FROZEN_TEST_TMP_MAIN NEW-EVIDENCE-DIR");
         eprintln!("       tig-pty-baseline --tig-pick C_WRAPPER C_BIN_DIR RUST_PICK COMPAT_WRAPPER NEW-EVIDENCE-DIR");
         std::process::exit(2);
