@@ -352,6 +352,43 @@ fn filtered_read_cancels_both_groups() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn completed_read_stops_leftover_group_members() {
+    let (send, receive) = mpsc::sync_channel(4);
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!"]);
+    let _process = ReadProcess::spawn(10, command, send, Arc::new(|| {})).unwrap();
+    let mut bytes = Vec::new();
+    loop {
+        match receive.recv_timeout(Duration::from_secs(5)).unwrap().kind {
+            ReadEventKind::Batch(batch) => bytes.extend(batch),
+            ReadEventKind::Finished(result) => {
+                assert!(result.status.success());
+                break;
+            }
+            ReadEventKind::Error(error) => panic!("{error}"),
+        }
+    }
+    let pid = std::str::from_utf8(&bytes)
+        .unwrap()
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Ok(stat) if stat.rsplit_once(')').unwrap().1.starts_with(" Z ") => break,
+            _ => assert!(
+                std::time::Instant::now() < deadline,
+                "live descendant {pid}"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn status_read_blocks_writes_from_git_filters() {
     let base = Fixture::new();
@@ -380,6 +417,73 @@ fn status_read_blocks_writes_from_git_filters() {
     assert!(!base.0.join(".git/write-probe").exists());
     assert_eq!(fs::read(base.0.join(".git/index")).unwrap(), index);
     assert!(String::from_utf8_lossy(&output.stdout).contains("+changed and longer"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn read_only_preview_preserves_repository_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn snapshot(root: &Path) -> Vec<(PathBuf, u32, std::time::SystemTime, Vec<u8>)> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let metadata = entry.metadata().unwrap();
+            let bytes = if metadata.is_dir() {
+                entries.extend(snapshot(&path));
+                Vec::new()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            entries.push((
+                path,
+                metadata.permissions().mode(),
+                metadata.modified().unwrap(),
+                bytes,
+            ));
+        }
+        entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        entries
+    }
+
+    let base = Fixture::new();
+    base.init();
+    fs::write(base.0.join(".gitattributes"), b"tracked filter=preview\n").unwrap();
+    fs::write(base.0.join("tracked"), b"initial\n").unwrap();
+    base.git(&["add", ".gitattributes", "tracked"]);
+    fs::write(base.0.join("tracked"), b"changed and longer\n").unwrap();
+    base.git(&[
+        "config",
+        "filter.preview.clean",
+        concat!(
+            "printf 'filter ran\n' >&2; ",
+            "printf unexpected > .git/write-probe; ",
+            "printf unexpected > .git/HEAD; ",
+            "printf unexpected >> tracked; ",
+            "truncate -s 0 .git/index; ",
+            "chmod 000 tracked; touch -t 200001010000 tracked; ",
+            "ln tracked hardlink; ln -s tracked link; ",
+            "mv tracked moved; rm -f .git/HEAD; mkdir new-dir; ",
+            "cat"
+        ),
+    ]);
+    let before = snapshot(&base.0);
+    let context = Context::new(base.0.clone());
+    for args in [&["status", "--porcelain"][..], &["diff", "--", "tracked"]] {
+        let output = context.read_only_command(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(snapshot(&base.0), before);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("tracked"));
+        if args[0] == "diff" {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            for marker in ["filter ran", "write-probe", "chmod", "truncate", "mkdir"] {
+                assert!(stderr.contains(marker), "{stderr}");
+            }
+            assert!(stdout.contains("+changed and longer"));
+        }
+    }
 }
 
 #[test]

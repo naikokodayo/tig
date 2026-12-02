@@ -180,7 +180,12 @@ pub(super) fn author_fit(
     }
 }
 
-#[link(name = "ncurses")]
+#[cfg_attr(target_os = "macos", link(name = "ncurses"))]
+#[cfg_attr(
+    all(target_os = "linux", not(target_env = "musl")),
+    link(name = "tinfo")
+)]
+#[cfg_attr(all(target_os = "linux", target_env = "musl"), link(name = "ncursesw"))]
 unsafe extern "C" {
     static mut cur_term: *mut libc::c_void;
     fn setupterm(

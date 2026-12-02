@@ -35,6 +35,11 @@ fn argv(command: &Command) -> Option<Vec<u8>> {
             }
             args.nth(1)?
         }
+        #[cfg(target_os = "linux")]
+        value if value == super::sandbox::PROGRAM.as_bytes() => {
+            args.by_ref().find(|arg| *arg == "--")?;
+            args.next()?
+        }
         _ => command.get_program(),
     };
     if Path::new(program).file_name()? != OsStr::new("git") {
@@ -78,6 +83,17 @@ fn record(command: &Command) -> bool {
     false
 }
 
+fn startup_error(_command: &Command, error: io::Error) -> io::Error {
+    #[cfg(target_os = "linux")]
+    if _command.get_program() == super::sandbox::PROGRAM {
+        return io::Error::other(format!(
+            "Linux read-only Git and previews require {} and Linux 5.11+ with namespaces and seccomp: {error}",
+            super::sandbox::PROGRAM,
+        ));
+    }
+    error
+}
+
 pub(crate) trait TraceCommand {
     fn traced_output(&mut self) -> io::Result<Output>;
     fn traced_spawn(&mut self) -> io::Result<Child>;
@@ -87,7 +103,7 @@ pub(crate) trait TraceCommand {
 impl TraceCommand for Command {
     fn traced_output(&mut self) -> io::Result<Output> {
         let trace = record(self);
-        let result = self.output()?;
+        let result = self.output().map_err(|error| startup_error(self, error))?;
         if trace {
             append(&result.stderr);
         }
@@ -96,12 +112,12 @@ impl TraceCommand for Command {
 
     fn traced_spawn(&mut self) -> io::Result<Child> {
         record(self);
-        self.spawn()
+        self.spawn().map_err(|error| startup_error(self, error))
     }
 
     fn traced_status(&mut self) -> io::Result<ExitStatus> {
         record(self);
-        self.status()
+        self.status().map_err(|error| startup_error(self, error))
     }
 }
 
