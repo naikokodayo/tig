@@ -57,7 +57,8 @@ jobs:
         include: ${{ fromJSON(needs.select.outputs.matrix) }}
     name: ${{ matrix.label }} / ${{ matrix.target }}
     runs-on: ${{ matrix.label }}
-    timeout-minutes: 30
+    # Intel includes a second locked build and full K02 after native packaging.
+    timeout-minutes: ${{ matrix.group == 'macos-intel' && 60 || 30 }}
     env:
       TIG_TARGET: ${{ matrix.target }}
     steps:
