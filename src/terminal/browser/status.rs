@@ -369,6 +369,18 @@ struct Headers<'a> {
     ab: Option<(u64, u64)>,
 }
 
+fn status_path(bytes: &[u8]) -> io::Result<OsString> {
+    #[cfg(unix)]
+    return Ok(OsString::from_vec(bytes.to_vec()));
+    #[cfg(windows)]
+    std::str::from_utf8(bytes).map(OsString::from).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Git status contains a path that Windows cannot represent",
+        )
+    })
+}
+
 fn parse(bytes: &[u8]) -> io::Result<(Headers<'_>, [Vec<Change>; 3])> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid Git status record");
     let mut headers = Headers::default();
@@ -423,10 +435,11 @@ fn parse(bytes: &[u8]) -> io::Result<(Headers<'_>, [Vec<Change>; 3])> {
                 .next()
                 .filter(|old| !old.is_empty())
                 .ok_or_else(invalid)?;
-            Some(OsString::from_vec(old.to_vec()))
+            Some(status_path(old)?)
         } else {
             None
         };
+        let path = status_path(path)?;
         for (code, group, target) in [
             (codes[0], Group::Staged, 0),
             (codes[1], Group::Unstaged, if fields == 2 { 2 } else { 1 }),
@@ -435,7 +448,7 @@ fn parse(bytes: &[u8]) -> io::Result<(Headers<'_>, [Vec<Change>; 3])> {
                 groups[target].push(Change {
                     group: if fields == 2 { Group::Untracked } else { group },
                     code,
-                    path: OsString::from_vec(path.to_vec()),
+                    path: path.clone(),
                     old_path: old_path.clone(),
                     version: record.to_vec(),
                 });
@@ -816,7 +829,11 @@ mod tests {
         )
         .as_bytes()
         .to_vec();
-        bytes.extend_from_slice(b"? byte\xff\n\0");
+        #[cfg(unix)]
+        let path = b"byte\xff\n".as_slice();
+        #[cfg(windows)]
+        let path = "文件 😀.txt".as_bytes();
+        bytes.extend([b"? ".as_slice(), path, b"\0"].concat());
         let (_, groups) = parse(&bytes).unwrap();
         assert_eq!(groups[0].len(), 2);
         assert_eq!(groups[0][1].path, "new name");
@@ -829,8 +846,42 @@ mod tests {
             b"MU"
         );
         assert_eq!(groups[1][1].path, "conflict");
-        assert_eq!(groups[2][0].path.as_bytes(), b"byte\xff\n");
+        assert_eq!(groups[2][0].path.as_bytes(), path);
         assert!(parse(b"2 R. N... 100644 100644 100644 a b R100 new name\0").is_err());
         assert!(parse(b"1 M. something\0").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn porcelain_with_unrepresentable_names_produces_no_selectable_changes() {
+        // Include the representable name that lossy decoding would collide with.
+        let real = "? byte�.txt\0".as_bytes();
+        let mut status = Status::new(
+            Repo {
+                git_dir: ".git".into(),
+                work_tree: Some(".".into()),
+                bare: false,
+            },
+            true,
+        );
+        for invalid in [
+            b"? byte\xff.txt\0".as_slice(),
+            b"2 R. N... 100644 100644 100644 a b R100 new name\0byte\xff.txt\0",
+        ] {
+            let snapshot = [real, invalid].concat();
+            let display = status
+                .read(&snapshot, false)
+                .err()
+                .expect("status must not expose a selection");
+            let write = status
+                .fresh_changes(&snapshot)
+                .err()
+                .expect("stage revalidation must refuse the snapshot");
+            for error in [display, write] {
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(error.to_string().contains("Windows cannot represent"));
+            }
+            assert!(status.selections.is_empty());
+        }
     }
 }
