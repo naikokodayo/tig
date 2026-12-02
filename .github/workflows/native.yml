@@ -1,0 +1,82 @@
+name: Native package acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Native runner group
+        type: choice
+        default: macos-arm64
+        options:
+          - macos-arm64
+          - macos-intel
+          - linux
+          - windows
+          - all
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        default: macos-arm64
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.runners.outputs.matrix }}
+    steps:
+      - id: runners
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          runners='[
+            {"group":"macos-arm64","label":"macos-26","target":"aarch64-apple-darwin"},
+            {"group":"macos-intel","label":"macos-15-intel","target":"x86_64-apple-darwin"},
+            {"group":"macos-intel","label":"macos-26-intel","target":"x86_64-apple-darwin"},
+            {"group":"linux","label":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},
+            {"group":"linux","label":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"},
+            {"group":"windows","label":"windows-2025","target":"x86_64-pc-windows-msvc"},
+            {"group":"windows","label":"windows-11-arm","target":"aarch64-pc-windows-msvc"}
+          ]'
+          matrix=$(printf '%s\n' "$runners" | jq -ce --arg platform "$PLATFORM" \
+            '[.[] | select(.group == $platform or $platform == "all")] | select(length > 0)')
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: select
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.matrix) }}
+    name: ${{ matrix.label }} / ${{ matrix.target }}
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 30
+    env:
+      TIG_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Test and install with the native Rust 1.97.0 toolchain
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/tig-native-target
+        run: python .github/workflows/native-package.py
+      - name: Preserve verified release candidates
+        uses: actions/upload-artifact@v4
+        with:
+          name: tig-${{ matrix.label }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/tig-native-dist/*
+          if-no-files-found: error
+      - name: Preserve acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tig-evidence-${{ matrix.label }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/tig-native-evidence/*
+          if-no-files-found: ignore
