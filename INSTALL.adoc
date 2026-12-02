@@ -1,7 +1,17 @@
-= Installing Tig on Apple Silicon macOS
+= Installing Tig
 
-Install Apple's Command Line Tools (`xcode-select --install`), Git, and
-rustup. Run the following from the root of the Tig checkout.
+== macOS and Linux GNU
+
+Install Git and a native rustup for your architecture. On macOS install
+Apple's Command Line Tools (`xcode-select --install`). On Linux install a
+C toolchain, the development and runtime libraries for tinfo, and
+Bubblewrap. On Debian and Ubuntu, the corresponding packages are
+`build-essential`, `libncurses-dev`, and `bubblewrap`.
+
+Use `aarch64-apple-darwin` or `x86_64-apple-darwin` on macOS and
+`aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu` on Linux. The
+commands below use rustup's native host target. Run them from the root
+of the Tig checkout.
 
 [source,sh]
 ----
@@ -13,16 +23,9 @@ RUSTC="$(rustup which --toolchain 1.97.0 rustc)" \
 ----
 
 Cargo installs `tig` and `tig-pick` under `bin` in its install root, normally
-`~/.cargo/bin`. Put that directory on PATH, then run `tig --version` and
-`tig` in a Git repository. Use `tig-pick` and press Enter in the main view
-to print the selected commit ID. The checkout includes the
-link:doc/manual.adoc[upstream manual], link:doc/tig.1.adoc[command reference],
-link:doc/tigrc.5.adoc[configuration reference], and link:tigrc[default tigrc].
-Use the references alongside `tig --help` and the in-app help. See the
-link:docs/macos-release.md[release notes] for shell completions, sample
-configurations, and optional helpers.
+`~/.cargo/bin`.
 
-== Custom install root and uninstall
+=== Custom install root and uninstall
 
 With an explicit install root, use the same root for both commands.
 
@@ -37,14 +40,87 @@ RUSTC="$(rustup which --toolchain 1.97.0 rustc)" \
 
 For a default-root installation, run `"$tig_cargo" uninstall --bin tig --bin tig-pick tig`.
 
-== Runtime requirements
+=== Runtime requirements
 
-Tig calls Git from PATH. Read-only status, stage previews and applicable
-reference views require the macOS system executable `/usr/bin/sandbox-exec`.
-If it cannot start, an initial status launch exits nonzero with a startup
-error. Interactive opens and refreshes display an error. A failed sandboxed
-child is reported and the write-denying policy remains in force.
+Tig calls Git from PATH. On macOS, protected queries require
+`/usr/bin/sandbox-exec`. On GNU/Linux, Tig links against `libtinfo` and
+requires `/usr/bin/bwrap` for protected queries and preview filters.
+Linux 5.11 or later must provide `close_range(CLOSE_RANGE_CLOEXEC)`, and
+the system must allow Bubblewrap to create the required namespaces,
+including user namespaces, and load the seccomp policy. The policy
+provides a read-only filesystem and blocks new sockets and `io_uring`.
+Preview filters that need sockets or writable temporary files can fail.
+
+On either system, protected reads fail closed when the required isolation
+cannot start or its policy cannot be applied. An initial `tig status`
+launch exits nonzero with a diagnostic. Interactive opens and refreshes
+report the error. See link:docs/linux-posix.md[Linux runtime verification].
 
 Installation and smoke tests were run on Apple Silicon macOS 26.6
 (build 25G5057c) with Apple Git 2.50.1. Support on earlier macOS or Git
 versions remains to be verified.
+
+== Windows MSVC
+
+Install a native rustup, the matching MSVC build tools and Windows SDK,
+and trusted native Git for Windows. Use `x86_64-pc-windows-msvc` on x64
+or `aarch64-pc-windows-msvc` on ARM64. From the checkout root in
+PowerShell, set `$target` to match the machine.
+
+[source,powershell]
+----
+$target = 'x86_64-pc-windows-msvc'
+$toolchain = "1.97.0-$target"
+rustup toolchain install $toolchain --profile minimal
+rustup run $toolchain cargo install --locked --path . --target $target --bin tig --bin tig-pick
+$env:TIG_NATIVE_GIT = (Get-Command git.exe -CommandType Application).Source
+----
+
+Cargo normally installs both executables in `%USERPROFILE%\.cargo\bin`.
+Tig can find a trusted `git.exe` in an absolute PATH directory, or use the
+absolute executable path in `TIG_NATIVE_GIT`.
+
+Use an ordinary repository with a worktree on a fixed local NTFS drive.
+Tig rejects bare repositories, linked worktrees, reparse points in
+repository paths, alternate object stores, and promisor packs. Repository
+configuration is checked against an allowlist. Includes, filters,
+external diff and text conversion helpers, and fsmonitor are rejected.
+Automatic Git reads ignore user and system Git configuration. The policy
+assumes that no other process actively tampers with repository metadata.
+
+From status, stage or unstage applies to one existing regular file in
+an eligible modified, added, or untracked state, with an existing HEAD.
+Paths must pass the normal-file and reparse-point checks and must not
+use short-name aliases. Directory, deletion, rename, conflict, and
+bulk operations are unavailable. Discard, checkout, partial patches, and
+the default commit, cherry-pick, stash, branch, and reset bindings remain
+disabled. Index writes require an existing HEAD. See
+link:tools/windows-native-probe/repository-policy.md[repository policy]
+and link:tools/windows-native-probe/ntfs-index.md[NTFS index operations].
+
+== Run Tig
+
+Put the install directory on PATH, then run `tig --version` and `tig`
+in a Git repository. Run `tig show HEAD` for a commit or pipe command
+output to `tig` to page it. Run `tig-pick` and press Enter in the main
+view to print the selected commit ID.
+
+Use `tig --help` and the in-app help alongside the
+link:doc/manual.adoc[upstream manual], link:doc/tig.1.adoc[command reference],
+link:doc/tigrc.5.adoc[configuration reference], and link:tigrc[default tigrc].
+See link:docs/macos-release.md[macOS release notes] for shell completions,
+sample configurations, and optional helpers.
+
+== Native CI candidate archives
+
+The link:.github/workflows/native.yml[Native package acceptance workflow]
+uploads successful candidates to GitHub Actions. Each target produces
+`tig-<version>-<target>.tar.gz` on macOS and Linux, or
+`tig-<version>-<target>.zip` on Windows, with a companion `.sha256` file.
+The archive contains both binaries, licenses, the default configuration,
+and manual sources. Look for `tig-<runner-label>-<target>` in the workflow
+run's artifacts and `tig-evidence-<runner-label>-<target>` for its logs.
+
+Verify the archive against its checksum before unpacking it and putting
+its binaries on PATH. See link:docs/native-ci.md[native acceptance] for
+runner labels, checks, and evidence.
