@@ -45,14 +45,13 @@ use ratatui::{
 };
 #[cfg(unix)]
 use std::{
-    ffi::{CStr, OsStr},
     fs::{File, OpenOptions},
     io::{Read, Write},
     os::{
         fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt, net::UnixStream},
+        unix::{fs::OpenOptionsExt, net::UnixStream},
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -121,8 +120,19 @@ impl Drop for Screen {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn controlling_tty() -> io::Result<PathBuf> {
+    Ok(PathBuf::from("/dev/tty"))
+}
+
+#[cfg(target_os = "macos")]
+fn controlling_tty() -> io::Result<PathBuf> {
+    use std::{
+        ffi::{CStr, OsStr},
+        os::unix::ffi::OsStrExt,
+        path::Path,
+    };
+
     // Darwin poll/kqueue reject the /dev/tty alias. Open its backing device.
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -176,7 +186,13 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
     #[cfg(unix)]
     let (path, tty) = controlling_tty()
         .and_then(|path| {
-            let tty = OpenOptions::new().read(true).write(true).open(&path)?;
+            let tty = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(|error| {
+                    io::Error::other(format!("could not open controlling terminal: {error}"))
+                })?;
             Ok((path, tty))
         })
         .map_err(|error| {

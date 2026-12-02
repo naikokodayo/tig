@@ -13,13 +13,15 @@ pub fn reap(pid: u32, evidence: &Path) -> io::Result<i32> {
             return Err(error);
         }
     }
-    fs::write(
-        evidence.join("peak-rss-bytes"),
-        format!("{}\n", usage.ru_maxrss),
-    )?;
+    #[cfg(target_os = "macos")]
+    let bytes = usage.ru_maxrss;
+    #[cfg(target_os = "linux")]
+    let bytes = usage.ru_maxrss * 1024;
+    fs::write(evidence.join("peak-rss-bytes"), format!("{bytes}\n"))?;
     Ok(status)
 }
 
+#[cfg(target_os = "macos")]
 pub fn snapshot(pid: i32) -> Option<(u64, u64)> {
     let mut info: libc::proc_taskinfo = unsafe { mem::zeroed() };
     let size = mem::size_of_val(&info) as i32;
@@ -35,6 +37,21 @@ pub fn snapshot(pid: i32) -> Option<(u64, u64)> {
     (read == size).then_some((
         info.pti_resident_size,
         info.pti_total_user + info.pti_total_system,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub fn snapshot(pid: i32) -> Option<(u64, u64)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is parenthesized and can itself contain spaces or ')'.
+    let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+    let (user, system, rss) = (fields.nth(11)?, fields.next()?, fields.nth(8)?);
+    let ticks = user.parse::<u64>().ok()? + system.parse::<u64>().ok()?;
+    let ticks_per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+    let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    Some((
+        rss.parse::<u64>().ok()? * page_size,
+        ticks * 1_000_000_000 / ticks_per_second,
     ))
 }
 

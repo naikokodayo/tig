@@ -10,6 +10,8 @@ use std::{
 };
 
 mod read;
+#[cfg(target_os = "linux")]
+mod sandbox;
 pub(crate) mod trace;
 pub use read::{OutputStatus, ReadEvent, ReadEventKind, ReadProcess};
 use trace::TraceCommand as _;
@@ -101,15 +103,20 @@ impl Context {
         #[cfg(unix)]
         {
             // Git config can invoke filters and helpers even during a read.
-            let mut command = Command::new("/usr/bin/sandbox-exec");
-            command.args([
-            "-p",
-            r#"(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))"#,
-        ]);
-            command
-                .arg(program)
-                .current_dir(&self.cwd)
-                .stdin(Stdio::null());
+            #[cfg(target_os = "macos")]
+            let mut command = {
+                let mut command = Command::new("/usr/bin/sandbox-exec");
+                command.args([
+                "-p",
+                r#"(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))"#,
+            ]);
+                command.arg(program);
+                command
+            };
+            #[cfg(target_os = "linux")]
+            let mut command = sandbox::command(program, &self.cwd);
+
+            command.current_dir(&self.cwd).stdin(Stdio::null());
             command
         }
     }
@@ -181,9 +188,12 @@ impl Context {
             .env("LC_ALL", "C")
             .traced_output()?;
         if output.status.code() == Some(128)
-            && output
-                .stderr
-                .starts_with(b"fatal: not a git repository (or any of the parent directories")
+            && [
+                &b"fatal: not a git repository (or any of the parent directories"[..],
+                &b"fatal: not a git repository (or any parent up to mount point "[..],
+            ]
+            .iter()
+            .any(|prefix| output.stderr.starts_with(prefix))
         {
             return Ok(None);
         }

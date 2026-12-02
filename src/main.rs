@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),
+    all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
 )))]
-compile_error!("tig requires Apple Silicon macOS or 64-bit Windows");
+compile_error!("tig requires Apple Silicon macOS or 64-bit Arm/x86 Linux or Windows");
 
 mod cli;
 mod config;
