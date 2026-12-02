@@ -6,13 +6,15 @@ use std::{
     mem::{offset_of, size_of},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
+    ptr::{copy_nonoverlapping, null_mut},
     time::SystemTime,
 };
 use windows_sys::Win32::{
-    Foundation::{GENERIC_WRITE, HANDLE},
+    Foundation::GENERIC_WRITE,
     Storage::FileSystem::{
-        FileDispositionInfo, FileRenameInfo, SetFileInformationByHandle, DELETE,
-        FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO, FILE_SHARE_READ,
+        FileDispositionInfo, FileRenameInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_INFO,
+        FILE_SHARE_READ,
     },
 };
 
@@ -232,40 +234,53 @@ fn read_index(path: &Path) -> io::Result<Option<(Vec<u8>, SystemTime)>> {
 }
 
 fn publish(lock: &File, parent: &File) -> io::Result<()> {
-    #[repr(C)]
-    struct Rename {
-        replace: u32,
-        root: HANDLE,
-        length: u32,
-        name: [u16; 6],
-    }
-    const {
-        assert!(offset_of!(Rename, name) == offset_of!(FILE_RENAME_INFO, FileName));
-    }
-    let rename = Rename {
-        replace: 1,
-        root: parent.as_raw_handle(),
-        length: 10,
-        name: [
-            b'i' as u16,
-            b'n' as u16,
-            b'd' as u16,
-            b'e' as u16,
-            b'x' as u16,
+    // FileRenameInfo accepts a full destination path with a null RootDirectory.
+    let mut name = vec![0_u16; 32768];
+    // SAFETY: parent is the pinned directory and name is a writable UTF-16 buffer.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            parent.as_raw_handle(),
+            name.as_mut_ptr(),
+            name.len() as u32,
             0,
-        ],
-    };
-    // SAFETY: the C header and full UTF-16 name are live, as are both file handles.
-    if unsafe {
-        SetFileInformationByHandle(
+        )
+    } as usize;
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length >= name.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Git directory path too long",
+        ));
+    }
+    name.truncate(length);
+    name.extend(r"\index".encode_utf16());
+    let name_bytes = name.len() * size_of::<u16>();
+    let size = size_of::<FILE_RENAME_INFO>() + name_bytes;
+    let mut buffer = vec![0_usize; size.div_ceil(size_of::<usize>())];
+    let rename = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: the aligned buffer holds the header and the full name. The lock
+    // and pinned directory stay open during the handle-based replacement.
+    unsafe {
+        (*rename).Anonymous.ReplaceIfExists = true;
+        (*rename).RootDirectory = null_mut();
+        (*rename).FileNameLength = name_bytes as u32;
+        let filename = buffer
+            .as_mut_ptr()
+            .cast::<u8>()
+            .add(offset_of!(FILE_RENAME_INFO, FileName))
+            .cast::<u16>();
+        copy_nonoverlapping(name.as_ptr(), filename, name.len());
+        if SetFileInformationByHandle(
             lock.as_raw_handle(),
             FileRenameInfo,
-            (&rename as *const Rename).cast(),
-            size_of::<Rename>() as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
+            rename.cast(),
+            size as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
     }
     Ok(())
 }

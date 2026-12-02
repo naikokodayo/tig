@@ -473,20 +473,54 @@ fn wait_screen(screen: &Receiver<Vec<u8>>, seen: &mut Vec<u8>, expected: &str) -
     Ok(())
 }
 
-fn view_in_conpty(root: &Path, git: &Path, command: &str, expected: &str) -> io::Result<()> {
+fn view_in_conpty(
+    root: &Path,
+    git: &Path,
+    command: &str,
+    expected: &str,
+    redirected: Option<&[u8]>,
+) -> io::Result<()> {
     let (console, mut keyboard, screen) = open_console()?;
-    let process = child(
-        &bin("tig").canonicalize()?,
-        command,
-        &console,
-        None,
-        Some(root),
-        &[("TIG_NATIVE_GIT", git.as_os_str())],
-    )?;
-    wait_screen(&screen, &mut Vec::new(), expected)?;
+    let (stdin, mut input_writer) = inherited_pipe()?;
+    let (diagnostics, output_writer) = inherited_pipe()?;
+    let tig = bin("tig").canonicalize()?;
+    let process = if let Some(input) = redirected {
+        let process = child(
+            &tig,
+            command,
+            &console,
+            Some((&stdin, &output_writer)),
+            Some(root),
+            &[("TIG_NATIVE_GIT", git.as_os_str())],
+        )?;
+        input_writer.write_all(input)?;
+        process
+    } else {
+        child(
+            &std::env::current_exe()?,
+            "--ignored --exact interactive_fixture --nocapture",
+            &console,
+            Some((&stdin, &output_writer)),
+            Some(root),
+            &[
+                ("TIG_NATIVE_GIT", git.as_os_str()),
+                ("TIG_CONPTY_EXE", tig.as_os_str()),
+                ("TIG_CONPTY_VIEW", OsStr::new(command)),
+            ],
+        )?
+    };
+    drop((stdin, input_writer, output_writer));
+    let diagnostics = drain(diagnostics);
+    if let Err(error) = wait_screen(&screen, &mut Vec::new(), expected) {
+        let output: Vec<_> = diagnostics.try_iter().flatten().collect();
+        return Err(io::Error::other(format!(
+            "{error}; {command} diagnostics={:?}",
+            String::from_utf8_lossy(&output)
+        )));
+    }
     keyboard.write_all(b"q")?;
     let mut exit = 1;
-    // SAFETY: the child and exit-code output remain live for both calls.
+    // SAFETY: the child handle remains live through both calls.
     unsafe {
         assert_eq!(
             WaitForSingleObject(process.0.as_raw_handle(), 10_000),
@@ -524,13 +558,13 @@ fn repository_pick_status_diff_and_no_write_controls() -> io::Result<()> {
     let (diagnostics, output_writer) = inherited_pipe()?;
     let process = child(
         &std::env::current_exe()?,
-        "--ignored --exact pick_and_restore_fixture --nocapture",
+        "--ignored --exact interactive_fixture --nocapture",
         &console,
         Some((&stdin, &output_writer)),
         Some(root),
         &[
             ("TIG_NATIVE_GIT", git.as_os_str()),
-            ("TIG_CONPTY_PICK_EXE", pick.as_os_str()),
+            ("TIG_CONPTY_EXE", pick.as_os_str()),
             ("TIG_CONPTY_PICK_OID", OsStr::new(oid)),
         ],
     )?;
@@ -583,8 +617,33 @@ fn repository_pick_status_diff_and_no_write_controls() -> io::Result<()> {
     let diff = read(&["diff", "--no-color", "--"])?;
     assert!(diff.status.success(), "{:?}", diff);
     assert!(String::from_utf8_lossy(&diff.stdout).contains("+tracked after"));
-    view_in_conpty(root, &git, "status", ".txt")?;
-    view_in_conpty(root, &git, "show", "tracked before")?;
+    let show_args = [
+        "show",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--pretty=fuller",
+        "--decorate=short",
+        "--root",
+        "--patch-with-stat",
+        "--stat=80",
+        "--use-mailmap",
+    ];
+    let show = read(&show_args)?;
+    assert!(show.status.success(), "Git {show_args:?}: {show:?}");
+    assert!(
+        String::from_utf8_lossy(&show.stdout).contains("+tracked before"),
+        "{show:?}"
+    );
+    view_in_conpty(root, &git, "status", ".txt", None)?;
+    view_in_conpty(root, &git, "show", "tracked before", None)?;
+    view_in_conpty(
+        root,
+        &git,
+        "show",
+        "redirected patch only",
+        Some(b"+redirected patch only\n"),
+    )?;
     assert!(!read(&["diff", "--output=unexpected", "--"])?
         .status
         .success());
@@ -609,12 +668,17 @@ fn repository_pick_status_diff_and_no_write_controls() -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "launched inside the repository ConPTY test"]
-fn pick_and_restore_fixture() -> io::Result<()> {
-    let exe = std::env::var_os("TIG_CONPTY_PICK_EXE").ok_or(io::ErrorKind::NotFound)?;
-    let oid = std::env::var("TIG_CONPTY_PICK_OID").map_err(io::Error::other)?;
+#[ignore = "launched inside the interactive repository ConPTY tests"]
+fn interactive_fixture() -> io::Result<()> {
+    let exe = std::env::var_os("TIG_CONPTY_EXE").ok_or(io::ErrorKind::NotFound)?;
     use windows_sys::Win32::System::Console::{GetConsoleMode, GetConsoleOutputCP};
     let input = OpenOptions::new().read(true).open("CONIN$")?;
+    if let Some(view) = std::env::var_os("TIG_CONPTY_VIEW") {
+        let status = Command::new(exe).arg(view).stdin(input).status()?;
+        assert!(status.success(), "{status}");
+        return Ok(());
+    }
+    let oid = std::env::var("TIG_CONPTY_PICK_OID").map_err(io::Error::other)?;
     let output = OpenOptions::new().read(true).open("CONOUT$")?;
     let modes = || -> io::Result<(u32, u32, u32)> {
         let (mut read, mut write) = (0, 0);
