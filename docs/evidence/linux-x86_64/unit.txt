@@ -1,0 +1,22 @@
+unit
+
+failures:
+    git::tests::discovery_and_alias_preserve_cwd_and_worktree
+    git::tests::only_revision_failures_get_the_unknown_revision_diagnostic
+    git::tests::read_only_preview_preserves_repository_snapshot
+    git::tests::status_read_blocks_writes_from_git_filters
+
+test result: FAILED. 35 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.47s
+
+unit-pick
+
+failures:
+    git::tests::discovery_and_alias_preserve_cwd_and_worktree
+    git::tests::only_revision_failures_get_the_unknown_revision_diagnostic
+    git::tests::read_only_preview_preserves_repository_snapshot
+    git::tests::status_read_blocks_writes_from_git_filters
+
+test result: FAILED. 35 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.43s
+
+unit-driver
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s

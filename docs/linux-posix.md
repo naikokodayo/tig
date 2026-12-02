@@ -70,7 +70,7 @@ CARGO_TARGET_DIR=/musl CC_aarch64_unknown_linux_musl=musl-gcc \
   cargo +1.97.0 build --locked --offline --target aarch64-unknown-linux-musl -j 2
 ```
 
-该静态 ARM64 musl 二进制在同一 Linux 内核通过 `--version`、历史切换到 diff 和 R05 status PTY 样本。冻结配对与完整单测运行在 ARM64 GNU 上。x86_64 尚无执行证据。Apple Silicon macOS 上用 Rust 1.97.0 执行 `cargo test --locked --offline --release --target aarch64-apple-darwin` 并复跑 PTY 样本。 [单测汇总](evidence/linux-arm64/unit.txt)
+该静态 ARM64 musl 二进制在同一 Linux 内核通过 `--version`、历史切换到 diff 和 R05 status PTY 样本。冻结配对与完整单测运行在 ARM64 GNU 上。x86_64 的跟进见 [amd64 仿真验收](linux-x86_64.md)。Apple Silicon macOS 上用 Rust 1.97.0 执行 `cargo test --locked --offline --release --target aarch64-apple-darwin` 并复跑 PTY 样本。 [单测汇总](evidence/linux-arm64/unit.txt)
 
 ## 冻结 C 差分
 
