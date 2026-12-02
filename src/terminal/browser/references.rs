@@ -2,7 +2,7 @@
 // View semantics adapted from Tig's refs.c, reflog.c and stash.c (Jonas Fonseca).
 use super::*;
 use crate::git::trace::{self, TraceCommand as _};
-use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt};
+use std::{collections::HashMap, ffi::OsStr};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

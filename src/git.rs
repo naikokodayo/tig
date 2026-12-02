@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+use crate::platform::{OsStrExt, OsStringExt};
+#[cfg(unix)]
+use std::path::Path;
 use std::{
     ffi::{OsStr, OsString},
     io,
-    os::unix::ffi::{OsStrExt, OsStringExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Output, Stdio},
 };
 
@@ -47,7 +49,11 @@ impl Context {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         forward_stdin: bool,
     ) -> Command {
-        let mut command = self.git_process(Command::new("git"), forward_stdin);
+        #[cfg(unix)]
+        let program = "git";
+        #[cfg(windows)]
+        let program = crate::platform::windows::UNSANDBOXED_GIT;
+        let mut command = self.git_process(Command::new(program), forward_stdin);
         command.args(args);
         command
     }
@@ -82,17 +88,25 @@ impl Context {
     }
 
     pub(crate) fn sandboxed_command(&self, program: impl AsRef<OsStr>) -> Command {
-        // Git config can invoke filters and helpers even during a read.
-        let mut command = Command::new("/usr/bin/sandbox-exec");
-        command.args([
+        #[cfg(windows)]
+        {
+            let _ = program;
+            Command::new(crate::platform::windows::UNSANDBOXED_HELPER)
+        }
+        #[cfg(unix)]
+        {
+            // Git config can invoke filters and helpers even during a read.
+            let mut command = Command::new("/usr/bin/sandbox-exec");
+            command.args([
             "-p",
             r#"(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null"))"#,
         ]);
-        command
-            .arg(program)
-            .current_dir(&self.cwd)
-            .stdin(Stdio::null());
-        command
+            command
+                .arg(program)
+                .current_dir(&self.cwd)
+                .stdin(Stdio::null());
+            command
+        }
     }
 
     fn git_process(&self, mut command: Command, forward_stdin: bool) -> Command {
@@ -256,6 +270,7 @@ pub struct Repo {
     pub bare: bool,
 }
 
+#[cfg(unix)]
 impl Repo {
     pub fn discover(cwd: &Path) -> io::Result<Option<Self>> {
         Context::new(cwd.to_path_buf()).discover()
@@ -336,6 +351,7 @@ impl NulFrames {
         }
     }
 
+    #[cfg(unix)]
     pub fn finish(self) -> io::Result<()> {
         if self.partial.is_empty() {
             Ok(())
@@ -348,5 +364,5 @@ impl NulFrames {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

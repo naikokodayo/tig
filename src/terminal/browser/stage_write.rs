@@ -7,12 +7,14 @@ use super::{
 };
 use crate::git::checked;
 use crate::git::trace::TraceCommand as _;
+use crate::platform::OsStrExt;
+#[cfg(unix)]
+use std::path::Path;
 use std::{
-    ffi::{CStr, CString, OsStr},
+    ffi::OsStr,
     fs::{self, FileTimes, OpenOptions},
     io::Write,
-    os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
 };
 
@@ -202,14 +204,19 @@ impl Browser {
                 let group = &changes[write.selection.group as usize];
                 let change = match &write.selection.change {
                     Some(old) => {
-                        let next = group.iter().find(|change| change.path == old.path).or_else(|| {
-                            if old.group != Group::Untracked || self.zoom {
-                                return None;
-                            }
-                            let row = self.stage_status()?.changes(old.group)
-                                .position(|change| change.path == old.path)?;
-                            group.get(row).or_else(|| group.last())
-                        })?;
+                        let next = group
+                            .iter()
+                            .find(|change| change.path == old.path)
+                            .or_else(|| {
+                                if old.group != Group::Untracked || self.zoom {
+                                    return None;
+                                }
+                                let row = self
+                                    .stage_status()?
+                                    .changes(old.group)
+                                    .position(|change| change.path == old.path)?;
+                                group.get(row).or_else(|| group.last())
+                            })?;
                         Some(next.clone())
                     }
                     None if group.is_empty() => return None,
@@ -226,9 +233,10 @@ impl Browser {
             && selection.is_none()
             && write.selection.change.is_none()
             && let Some(parent) = self.panes[0].as_mut()
-            && let Some(row) = parent.status_data.as_ref().and_then(|status| {
-                status.section_row(write.selection.group)
-            })
+            && let Some(row) = parent
+                .status_data
+                .as_ref()
+                .and_then(|status| status.section_row(write.selection.group))
         {
             parent.position = row;
         }
@@ -388,14 +396,26 @@ impl IndexTransaction {
             copy: PathBuf::new(),
             committed: false,
         };
-        let template = transaction.index.parent().unwrap().join("tig-index.XXXXXX");
-        let mut bytes = CString::new(template.as_os_str().as_bytes())?.into_bytes_with_nul();
-        let dir = unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast()) };
-        if dir.is_null() {
-            return Err(io::Error::last_os_error());
+        #[cfg(unix)]
+        {
+            use std::ffi::{CStr, CString};
+            let template = transaction.index.parent().unwrap().join("tig-index.XXXXXX");
+            let mut bytes = CString::new(template.as_os_str().as_bytes())?.into_bytes_with_nul();
+            let dir = unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast()) };
+            if dir.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let name = unsafe { CStr::from_ptr(dir) }.to_bytes();
+            transaction.copy = Path::new(OsStr::from_bytes(name)).join("index");
         }
-        let name = unsafe { CStr::from_ptr(dir) }.to_bytes();
-        transaction.copy = Path::new(OsStr::from_bytes(name)).join("index");
+        #[cfg(windows)]
+        {
+            transaction.copy = crate::platform::windows::temp::directory(
+                transaction.index.parent().unwrap(),
+                "tig-index",
+            )?
+            .join("index");
+        }
         match File::open(&transaction.index) {
             Ok(mut existing) => {
                 let metadata = existing.metadata()?;

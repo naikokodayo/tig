@@ -6,7 +6,6 @@ use std::{
     env,
     fs::File,
     io::{self, BufRead, BufReader},
-    os::fd::AsFd,
     path::Path,
 };
 
@@ -30,7 +29,7 @@ impl Script {
 
     pub(super) fn open(path: &std::ffi::OsStr, cwd: &Path) -> io::Result<Self> {
         let file = if path.is_empty() {
-            File::from(io::stdin().as_fd().try_clone_to_owned()?)
+            crate::platform::duplicate_stdin()?
         } else {
             File::open(home_path(path, cwd))?
         };

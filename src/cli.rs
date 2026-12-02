@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use crate::git::Context;
+use crate::platform::OsStrExt;
 use std::{
     ffi::OsString,
     io,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -176,6 +176,7 @@ pub fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
 
     fn launch(args: &[&str], tty: bool) -> Launch {
@@ -199,6 +200,7 @@ mod tests {
         assert_eq!(launch(&["--stdin"], true).stdin, StdinRoute::None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn options_leave_git_arguments_byte_exact() {
         let path = OsString::from_vec(b"-path\xFF\n".to_vec());

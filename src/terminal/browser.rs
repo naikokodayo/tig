@@ -18,6 +18,7 @@ use super::{
     history::{self, History, HistoryOptions},
     view::{move_to, send_lines, send_rows},
 };
+use crate::platform::{OsStrExt, OsStringExt};
 use crate::{
     cli::{Launch, StdinRoute, View},
     config::Config,
@@ -29,14 +30,12 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     Frame,
 };
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read},
-    os::{
-        fd::{AsFd, AsRawFd},
-        unix::ffi::{OsStrExt, OsStringExt},
-    },
     process::Command,
     sync::{
         mpsc::{sync_channel, Receiver, SyncSender},
@@ -1091,7 +1090,7 @@ impl Browser {
         match &pane.source {
             Source::Status => app.load_status(&mut pane)?,
             Source::Input => {
-                let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+                let input = crate::platform::duplicate_stdin()?;
                 if let Some(mut filter) = app.diff_filter(&pane) {
                     filter.stdin(input);
                     app.start_highlight(&mut pane, None, filter)?;
@@ -1194,13 +1193,22 @@ impl Browser {
         }
     }
 
-    pub(super) fn input_fd(&self) -> libc::c_int {
+    pub(super) fn input(&self) -> Option<&File> {
         self.panes
             .iter()
             .flatten()
             .chain(self.help.iter().filter_map(|help| help.saved.as_ref()))
             .find_map(|pane| pane.input.as_ref())
-            .map_or(-1, AsRawFd::as_raw_fd)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn input_fd(&self) -> libc::c_int {
+        self.input().map_or(-1, AsRawFd::as_raw_fd)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn has_prompt(&self) -> bool {
+        self.prompt.is_some()
     }
 
     pub(super) fn loading(&self) -> bool {

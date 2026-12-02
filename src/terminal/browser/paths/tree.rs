@@ -219,6 +219,7 @@ impl PaneState {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn tree_quotes_display_bytes_without_changing_the_selected_path() {
         let path = OsStr::from_bytes(b"dir/a\xff");

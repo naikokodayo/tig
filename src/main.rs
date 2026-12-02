@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-compile_error!("tig requires Apple Silicon macOS");
+#[cfg(not(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
+compile_error!("tig requires Apple Silicon macOS or 64-bit Windows");
 
 mod cli;
 mod config;
 mod git;
 mod graph;
+mod platform;
 mod terminal;
 
 use std::{
@@ -55,6 +59,8 @@ fn main() -> ExitCode {
     match run(args, pick) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
+        #[cfg(windows)]
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => ExitCode::from(130),
         Err(error) => {
             eprintln!("tig: {error}");
             ExitCode::FAILURE

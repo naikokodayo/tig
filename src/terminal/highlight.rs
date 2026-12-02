@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(unix)]
 use crate::git::trace::TraceCommand as _;
+#[cfg(unix)]
+use crate::platform::OsStringExt;
+#[cfg(unix)]
 use crate::{
     config::{home_path, Config},
     git::Context,
 };
 use ratatui::style::{Color, Modifier, Style};
+use std::ops::Range;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::{
     ffi::{OsStr, OsString},
-    ops::Range,
-    os::unix::{ffi::OsStringExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
 };
 
+#[cfg(unix)]
 pub(super) fn command(config: &Config, context: &Context, read_only: bool) -> Option<Command> {
     let (configured, args) = config.values(b"diff-highlight").split_first()?;
     let mut prefix = Vec::new();
@@ -48,11 +55,13 @@ pub(super) fn command(config: &Config, context: &Context, read_only: bool) -> Op
     Some(command)
 }
 
+#[cfg(unix)]
 fn executable(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
+#[cfg(unix)]
 fn default_program(cwd: &Path) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<_> = std::env::split_paths(&path)
@@ -92,6 +101,16 @@ fn default_program(cwd: &Path) -> Option<PathBuf> {
                 .map(|dir| dir.join("diff-highlight.perl"))
                 .find(|path| path.is_file())
         })
+}
+
+#[cfg(windows)]
+pub(super) fn command(
+    _: &crate::config::Config,
+    _: &crate::git::Context,
+    _: bool,
+) -> Option<std::process::Command> {
+    // Automatic filters are disabled until their entire process tree is isolated.
+    None
 }
 
 pub(super) type Colors = Vec<(Range<usize>, Style)>;

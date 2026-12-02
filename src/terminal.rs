@@ -20,35 +20,43 @@ use crate::{
     git::Context,
 };
 use nsh_platform_tui::{AppOptions, AppView, ColorDepth, Root};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+#[cfg(unix)]
+use signal_hook::{consts::signal::*, flag, low_level};
+use std::{
+    cell::RefCell,
+    io,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+#[cfg(windows)]
+use crate::platform::windows::console::{Events, Screen};
+#[cfg(unix)]
 use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
         cursor::{Hide, Show},
-        event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
         execute,
         terminal::{EnterAlternateScreen, LeaveAlternateScreen},
     },
     Terminal,
 };
-use signal_hook::{consts::signal::*, flag, low_level};
+#[cfg(unix)]
 use std::{
-    cell::RefCell,
     ffi::{CStr, OsStr},
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{Read, Write},
     os::{
         fd::AsRawFd,
         unix::{ffi::OsStrExt, fs::OpenOptionsExt, net::UnixStream},
     },
     path::{Path, PathBuf},
-    rc::Rc,
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
-    },
-    time::{Duration, Instant},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+#[cfg(unix)]
 struct Screen {
     terminal: Terminal<CrosstermBackend<File>>,
     fd: libc::c_int,
@@ -56,6 +64,7 @@ struct Screen {
     display: bool,
 }
 
+#[cfg(unix)]
 impl Screen {
     fn enter(&mut self) -> io::Result<()> {
         let mut saved = std::mem::MaybeUninit::uninit();
@@ -105,12 +114,14 @@ impl Screen {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = self.leave();
     }
 }
 
+#[cfg(unix)]
 fn controlling_tty() -> io::Result<PathBuf> {
     // Darwin poll/kqueue reject the /dev/tty alias. Open its backing device.
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
@@ -135,6 +146,7 @@ fn controlling_tty() -> io::Result<PathBuf> {
     }
 }
 
+#[cfg(unix)]
 fn require_foreground(fd: libc::c_int) -> io::Result<()> {
     // SAFETY: fd is the open control terminal.
     if unsafe { libc::tcgetpgrp(fd) == libc::getpgrp() } {
@@ -151,6 +163,17 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
     let config = Config::load(&context, pick)?;
     let mut script = Script::load(&context.cwd)?;
     let display = std::env::var_os("TIG_NO_DISPLAY").is_none();
+    #[cfg(windows)]
+    let console_events = Events::new()?;
+    #[cfg(windows)]
+    let mut screen = Screen::open(display).map_err(|error| {
+        if pick {
+            io::Error::other("Failed to open tty for input")
+        } else {
+            error
+        }
+    })?;
+    #[cfg(unix)]
     let (path, tty) = controlling_tty()
         .and_then(|path| {
             let tty = OpenOptions::new().read(true).write(true).open(&path)?;
@@ -174,54 +197,75 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
             },
         ));
     }
+    #[cfg(unix)]
     let fd = tty.as_raw_fd();
-    require_foreground(fd)?;
-    let (mut reader, writer) = UnixStream::pair()?;
-    reader.set_nonblocking(true)?;
-    writer.set_nonblocking(true)?;
-    let interrupted = Arc::new(AtomicUsize::new(0));
-    let stop = Arc::new(AtomicUsize::new(0));
-    for signal in [SIGHUP, SIGQUIT, SIGTERM] {
-        flag::register_usize(signal, Arc::clone(&interrupted), signal as usize)?;
-        low_level::pipe::register(signal, writer.try_clone()?)?;
-    }
-    let handed_off = Arc::new(AtomicBool::new(false));
-    // The child shares Tig's foreground group. A terminal interrupt belongs to it while handed off.
-    unsafe {
-        let handed_off = Arc::clone(&handed_off);
-        let interrupted = Arc::clone(&interrupted);
-        low_level::register(SIGINT, move || {
-            if !handed_off.load(Ordering::Relaxed) {
-                interrupted.store(SIGINT as usize, Ordering::Relaxed);
-            }
-        })?;
-    }
-    low_level::pipe::register(SIGINT, writer.try_clone()?)?;
-    // During foreground execution the terminal is cooked, so normal shell job control applies.
-    unsafe {
-        let handed_off = Arc::clone(&handed_off);
-        let stop = Arc::clone(&stop);
-        low_level::register(SIGTSTP, move || {
-            if handed_off.load(Ordering::Relaxed) {
-                libc::kill(libc::getpid(), libc::SIGSTOP);
-            } else {
-                stop.store(1, Ordering::Relaxed);
-            }
-        })?;
-    }
-    for signal in [SIGTSTP, SIGWINCH] {
-        low_level::pipe::register(signal, writer.try_clone()?)?;
-    }
+    #[cfg(unix)]
+    let (mut reader, wake, interrupted, stop, handed_off) = {
+        require_foreground(fd)?;
+        let (reader, writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        writer.set_nonblocking(true)?;
+        let interrupted = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicUsize::new(0));
+        for signal in [SIGHUP, SIGQUIT, SIGTERM] {
+            flag::register_usize(signal, Arc::clone(&interrupted), signal as usize)?;
+            low_level::pipe::register(signal, writer.try_clone()?)?;
+        }
+        let handed_off = Arc::new(AtomicBool::new(false));
+        // The child shares Tig's foreground group. A terminal interrupt belongs to it while handed off.
+        unsafe {
+            let handed_off = Arc::clone(&handed_off);
+            let interrupted = Arc::clone(&interrupted);
+            low_level::register(SIGINT, move || {
+                if !handed_off.load(Ordering::Relaxed) {
+                    interrupted.store(SIGINT as usize, Ordering::Relaxed);
+                }
+            })?;
+        }
+        low_level::pipe::register(SIGINT, writer.try_clone()?)?;
+        // During foreground execution the terminal is cooked, so normal shell job control applies.
+        unsafe {
+            let handed_off = Arc::clone(&handed_off);
+            let stop = Arc::clone(&stop);
+            low_level::register(SIGTSTP, move || {
+                if handed_off.load(Ordering::Relaxed) {
+                    libc::kill(libc::getpid(), libc::SIGSTOP);
+                } else {
+                    stop.store(1, Ordering::Relaxed);
+                }
+            })?;
+        }
+        for signal in [SIGTSTP, SIGWINCH] {
+            low_level::pipe::register(signal, writer.try_clone()?)?;
+        }
 
-    let writer = Arc::new(writer);
-    let wake = {
-        let writer = Arc::clone(&writer);
-        Arc::new(move || {
-            let _ = (&*writer).write(&[0]);
-        })
+        let writer = Arc::new(writer);
+        let wake = {
+            let writer = Arc::clone(&writer);
+            Arc::new(move || {
+                let _ = (&*writer).write(&[0]);
+            })
+        };
+        (
+            reader,
+            wake as Arc<dyn Fn() + Send + Sync>,
+            interrupted,
+            stop,
+            handed_off,
+        )
     };
+    #[cfg(windows)]
+    let wake = console_events.callback();
     let context_path = context.cwd.clone();
+    #[cfg(unix)]
     let colors = if display { cells::color_count(fd) } else { 0 };
+    #[cfg(windows)]
+    let colors = if display && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()) {
+        256
+    } else {
+        0
+    };
+    #[cfg(unix)]
     let mut screen = Screen {
         terminal: Terminal::new(CrosstermBackend::new(tty))?,
         fd,
@@ -239,21 +283,28 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
     let mut size = size_for(&screen)?;
     let viewport =
         |size: ratatui::layout::Size| ratatui::layout::Rect::new(0, 0, size.width, size.height);
-    let mut app = Browser::new(launch, context, wake, config, viewport(size))?;
+    let mut app = Browser::new(launch, context, Arc::clone(&wake), config, viewport(size))?;
 
-    // Crossterm reads keyboard events from the controlling terminal.
-    let input = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    // SAFETY: input is open, and this process has finished using the original stdin.
-    if unsafe { libc::dup2(input.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
-        return Err(io::Error::last_os_error());
+    #[cfg(unix)]
+    {
+        // Crossterm reads keyboard events from the controlling terminal.
+        let input = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        // SAFETY: input is open, and this process has finished using the original stdin.
+        if unsafe { libc::dup2(input.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        drop(input);
     }
-    drop(input);
     let error = Rc::new(RefCell::new(None));
     let mut views = std::array::from_fn(|_| {
         let mut options = AppOptions::default();
+        #[cfg(windows)]
+        {
+            options.cache = nsh_platform_tui::CacheOptions::off();
+        }
         options.capabilities.colors = match colors {
             0 => ColorDepth::Monochrome,
             1..=16 => ColorDepth::Ansi16,
@@ -267,10 +318,7 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
         AppView::new(options)
     });
     for view in &mut views {
-        let writer = Arc::clone(&writer);
-        view.set_wake_callback(Some(Arc::new(move || {
-            let _ = (&*writer).write(&[0]);
-        })));
+        view.set_wake_callback(Some(Arc::clone(&wake)));
         let error = Rc::clone(&error);
         view.on_error(move |message| *error.borrow_mut() = Some(message.to_owned()));
         view.load(Root::of::<Pane>())?;
@@ -285,29 +333,37 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
     let mut periodic = None;
     let mut input_ready = false;
     loop {
-        let signal = interrupted.load(Ordering::Relaxed) as libc::c_int;
-        if signal != 0 {
+        #[cfg(windows)]
+        if console_events.interrupted() {
             screen.leave()?;
-            drop(app);
-            if pick && matches!(signal, SIGHUP | SIGTERM) {
-                return Ok(None);
-            }
-            if signal == SIGTERM {
-                // The upstream terminal exits with status 1 after SIGTERM.
-                std::process::exit(libc::EXIT_FAILURE);
-            }
-            return low_level::emulate_default_handler(signal).map(|()| None);
+            return Err(io::ErrorKind::Interrupted.into());
         }
-        if stop.swap(0, Ordering::Relaxed) != 0 {
-            screen.leave()?;
-            // SIGTSTP is ignored in an orphan PTY group, even with its default action.
-            low_level::emulate_default_handler(SIGSTOP)?;
-            if interrupted.load(Ordering::Relaxed) != 0 {
-                continue;
+        #[cfg(unix)]
+        {
+            let signal = interrupted.load(Ordering::Relaxed) as libc::c_int;
+            if signal != 0 {
+                screen.leave()?;
+                drop(app);
+                if pick && matches!(signal, SIGHUP | SIGTERM) {
+                    return Ok(None);
+                }
+                if signal == SIGTERM {
+                    // The upstream terminal exits with status 1 after SIGTERM.
+                    std::process::exit(libc::EXIT_FAILURE);
+                }
+                return low_level::emulate_default_handler(signal).map(|()| None);
             }
-            require_foreground(fd)?;
-            screen.enter()?;
-            dirty = true;
+            if stop.swap(0, Ordering::Relaxed) != 0 {
+                screen.leave()?;
+                // SIGTSTP is ignored in an orphan PTY group, even with its default action.
+                low_level::emulate_default_handler(SIGSTOP)?;
+                if interrupted.load(Ordering::Relaxed) != 0 {
+                    continue;
+                }
+                require_foreground(fd)?;
+                screen.enter()?;
+                dirty = true;
+            }
         }
 
         if pick && app.finish_pick() {
@@ -332,6 +388,13 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
         if let Some(mut external) = app.external.take() {
             let foreground = script.is_none() && !external.silent && !external.echo;
             let saved = screen.saved;
+            #[cfg(windows)]
+            if foreground {
+                screen.leave()?;
+                screen.foreground(&mut external.command)?;
+                console_events.handoff(true);
+            }
+            #[cfg(unix)]
             if foreground {
                 screen.leave()?;
                 let tty = || {
@@ -344,6 +407,27 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
                 handed_off.store(true, Ordering::Relaxed);
             }
             let mut result = external.run(script.is_some());
+            #[cfg(windows)]
+            if foreground {
+                console_events.handoff(false);
+                if let Some(saved) = &saved {
+                    screen.restore_modes(saved)?;
+                }
+                if console_events.interrupted() {
+                    continue;
+                }
+                if !matches!(&result, Ok(None)) || (!external.exit && !external.quick) {
+                    let message = match &result {
+                        Ok(message) => message.clone(),
+                        Err(error) => Some(error.to_string()),
+                    };
+                    screen.prompt(message.as_deref())?;
+                }
+                if !external.exit && !console_events.interrupted() {
+                    screen.enter()?;
+                }
+            }
+            #[cfg(unix)]
             if foreground {
                 require_foreground(fd)?;
                 // Reset the tty before prompting, even if the child left raw mode enabled.
@@ -470,9 +554,17 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
             if let Event::Key(key) = event::read()? {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 if key.kind != KeyEventKind::Release {
+                    #[cfg(unix)]
                     if ctrl && key.code == KeyCode::Char('z') {
                         stop.store(1, Ordering::Relaxed);
-                    } else if app.dispatch_key(key, viewport(size))? {
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    if ctrl && key.code == KeyCode::Char('c') && !app.has_prompt() {
+                        screen.leave()?;
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    if app.dispatch_key(key, viewport(size))? {
                         screen.leave()?;
                         return Ok(app.picked.take());
                     } else {
@@ -493,44 +585,54 @@ pub(crate) fn run(launch: Launch, context: Context) -> io::Result<Option<String>
                 let ms = due.saturating_duration_since(Instant::now()).as_millis();
                 ms.saturating_add(1).min(i32::MAX as u128) as i32
             });
-        let mut fds = [
-            libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: reader.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: app.input_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        // SAFETY: nonnegative entries refer to open descriptors for the duration of poll.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } == -1 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
+        #[cfg(unix)]
+        let input = {
+            let mut fds = [
+                libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: reader.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: app.input_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: nonnegative entries refer to open descriptors for the duration of poll.
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } == -1 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        input_ready = fds[0].revents & libc::POLLIN != 0;
-        if fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-            return Err(io::Error::other("terminal disconnected"));
-        }
-        if fds[1].revents & libc::POLLIN != 0 {
-            let mut bytes = [0; 4096];
-            match reader.read(&mut bytes) {
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => return Err(error),
+            input_ready = fds[0].revents & libc::POLLIN != 0;
+            if fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                return Err(io::Error::other("terminal disconnected"));
             }
-        }
-        if app.receive(fds[2].revents != 0)? {
+            if fds[1].revents & libc::POLLIN != 0 {
+                let mut bytes = [0; 4096];
+                match reader.read(&mut bytes) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            fds[2].revents != 0
+        };
+        #[cfg(windows)]
+        let input = {
+            let (key, input) = console_events.wait(&screen, app.input(), timeout)?;
+            input_ready = key;
+            input
+        };
+        if app.receive(input)? {
             let now = Instant::now();
             frame_due = Some(if app.loading() {
                 now.max(next_history_frame)

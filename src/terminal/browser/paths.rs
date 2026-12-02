@@ -2,12 +2,8 @@
 mod tree;
 use super::*;
 use crate::git::trace::TraceCommand as _;
-use std::{
-    ffi::OsStr,
-    fs::OpenOptions,
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-    path::Path,
-};
+use crate::platform::PrivateOpenOptions;
+use std::{ffi::OsStr, fs::OpenOptions, path::Path};
 
 pub(super) struct LayoutState {
     panes: [Option<PaneState>; 2],
@@ -746,10 +742,10 @@ fn blame_date(time: &[u8], zone: &[u8]) -> String {
     let mut output = [0; 32];
     // gmtime_r uses caller-owned storage and does not modify the process timezone.
     unsafe {
-        if libc::gmtime_r(&time, tm.as_mut_ptr()).is_null() {
+        if crate::platform::gmtime(&time, tm.as_mut_ptr()).is_null() {
             return String::new();
         }
-        let len = libc::strftime(
+        let len = crate::platform::strftime(
             output.as_mut_ptr().cast(),
             output.len(),
             c"%Y-%m-%d %H:%M".as_ptr(),
@@ -1547,7 +1543,7 @@ impl Browser {
             let mut detail = PaneState::new("blob", Format::Blob, Source::Input);
             let file = match OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                .no_follow()
                 .open(self.root()?.join(&path))
             {
                 Ok(file) => file,
@@ -1557,7 +1553,7 @@ impl Browser {
                 }
             };
             // A selected worktree path must be a regular file before entering the input loop.
-            if !file.metadata()?.is_file() {
+            if !crate::platform::regular_metadata(&file.metadata()?) {
                 self.report(Some("Selected path is not a regular file".into()));
                 return Ok(true);
             }

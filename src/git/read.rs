@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::trace::{self, TraceCommand as _};
+#[cfg(windows)]
+use crate::platform::windows::{console::pipe_ready, job::Job};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
 use std::{
-    fmt,
-    io::{self, Read},
     net::Shutdown,
     os::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
+};
+
+#[cfg(unix)]
+type Cancel = UnixStream;
+#[cfg(windows)]
+type Cancel = Arc<AtomicBool>;
+use std::{
+    fmt,
+    io::{self, Read},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         mpsc::{SyncSender, TrySendError},
@@ -66,7 +78,7 @@ pub enum ReadEventKind {
 }
 
 pub struct ReadProcess {
-    stop: UnixStream,
+    stop: Cancel,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -109,8 +121,17 @@ impl ReadProcess {
         events: SyncSender<ReadEvent>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Self> {
-        let (cancel, stop) = UnixStream::pair()?;
-        cancel.set_nonblocking(true)?;
+        #[cfg(unix)]
+        let (cancel, stop) = {
+            let (cancel, stop) = UnixStream::pair()?;
+            cancel.set_nonblocking(true)?;
+            (cancel, stop)
+        };
+        #[cfg(windows)]
+        let (cancel, stop) = {
+            let cancel = Arc::new(AtomicBool::new(false));
+            (Arc::clone(&cancel), cancel)
+        };
         let child = spawn_child(command, isolate)?;
         let worker = thread::Builder::new()
             .name("tig-git-read".into())
@@ -151,7 +172,10 @@ impl ReadProcess {
 
     pub fn cancel(&mut self) {
         if let Some(worker) = self.worker.take() {
+            #[cfg(unix)]
             let _ = self.stop.shutdown(Shutdown::Write);
+            #[cfg(windows)]
+            self.stop.store(true, Ordering::Relaxed);
             worker.thread().unpark();
             let _ = worker.join();
         }
@@ -164,7 +188,8 @@ impl Drop for ReadProcess {
     }
 }
 
-fn cancelled(mut stream: &UnixStream) -> bool {
+#[cfg(unix)]
+fn cancelled(mut stream: &Cancel) -> bool {
     loop {
         match stream.read(&mut [0]) {
             Ok(_) => return true,
@@ -174,6 +199,12 @@ fn cancelled(mut stream: &UnixStream) -> bool {
     }
 }
 
+#[cfg(windows)]
+fn cancelled(cancel: &Cancel) -> bool {
+    cancel.load(Ordering::Relaxed)
+}
+
+#[cfg(unix)]
 fn spawn_child(command: &mut Command, isolate: bool) -> io::Result<ReadChild> {
     if isolate {
         // SAFETY: setsid is async-signal-safe and detaches the filter from Tig's terminal.
@@ -197,13 +228,27 @@ fn spawn_child(command: &mut Command, isolate: bool) -> io::Result<ReadChild> {
     Ok(ReadChild(Some(child), trace_stderr))
 }
 
-struct ReadChild(Option<Child>, bool);
+#[cfg(windows)]
+fn spawn_child(command: &mut Command, _isolate: bool) -> io::Result<ReadChild> {
+    trace::preflight(command)?;
+    let trace_stderr = trace::stderr_tracing(command);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (job, child) = Job::spawn(command, |command| command.traced_spawn())?;
+    Ok(ReadChild(Some(child), trace_stderr, Some(job)))
+}
+
+struct ReadChild(Option<Child>, bool, #[cfg(windows)] Option<Job>);
 
 impl Drop for ReadChild {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        drop(self.2.take());
         if let Some(child) = &mut self.0 {
             // SAFETY: this unreaped child owns its process group.
-            unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+            #[cfg(unix)]
+            unsafe {
+                libc::killpg(child.id() as libc::pid_t, libc::SIGKILL)
+            };
             let _ = child.wait();
         }
     }
@@ -212,7 +257,7 @@ impl Drop for ReadChild {
 fn read_child(
     mut child: ReadChild,
     mut producer: Option<ReadChild>,
-    cancel: &UnixStream,
+    cancel: &Cancel,
     send: &impl Fn(ReadEventKind) -> bool,
 ) -> io::Result<Option<OutputStatus>> {
     let process = child.0.as_mut().unwrap();
@@ -241,43 +286,77 @@ fn read_child(
                 stderr: errors,
             }));
         }
-        let mut descriptors = [
-            cancel.as_raw_fd(),
-            stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-            stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-            producer_stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-        ]
-        .map(|fd| libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        });
-        // SAFETY: descriptors is a live, initialized array for the duration of poll().
-        let ready = unsafe {
-            libc::poll(
-                descriptors.as_mut_ptr(),
-                descriptors.len() as _,
-                if pipes_closed { 10 } else { -1 },
-            )
-        };
-        if ready < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
+        #[cfg(unix)]
+        let [cancel_ready, stdout_ready, stderr_ready, producer_ready] = {
+            let mut descriptors = [
+                cancel.as_raw_fd(),
+                stdout.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                producer_stderr.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            ]
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            // SAFETY: descriptors is a live, initialized array for the duration of poll().
+            let ready = unsafe {
+                libc::poll(
+                    descriptors.as_mut_ptr(),
+                    descriptors.len() as _,
+                    if pipes_closed { 10 } else { -1 },
+                )
+            };
+            if ready < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        if descriptors[0].revents != 0 {
+            descriptors.map(|fd| fd.revents != 0)
+        };
+        #[cfg(windows)]
+        let [cancel_ready, stdout_ready, stderr_ready, producer_ready] = {
+            if cancelled(cancel) {
+                return Ok(None);
+            }
+            let stdout_ready = stdout
+                .as_ref()
+                .map(pipe_ready)
+                .transpose()?
+                .unwrap_or(false);
+            let stderr_ready = stderr
+                .as_ref()
+                .map(pipe_ready)
+                .transpose()?
+                .unwrap_or(false);
+            let producer_ready = producer_stderr
+                .as_ref()
+                .map(pipe_ready)
+                .transpose()?
+                .unwrap_or(false);
+            if !stdout_ready && !stderr_ready && !producer_ready {
+                thread::park_timeout(Duration::from_millis(4));
+            }
+            [
+                cancelled(cancel),
+                stdout_ready,
+                stderr_ready,
+                producer_ready,
+            ]
+        };
+        if cancel_ready {
             return Ok(None);
         }
-        if descriptors[1].revents != 0 {
+        if stdout_ready {
             match read(stdout.as_mut().unwrap(), &mut bytes)? {
                 0 => stdout = None,
                 count if !send(ReadEventKind::Batch(bytes[..count].to_vec())) => return Ok(None),
                 _ => {}
             }
         }
-        if descriptors[3].revents != 0 {
+        if producer_ready {
             match read(producer_stderr.as_mut().unwrap(), &mut bytes)? {
                 0 => producer_stderr = None,
                 count => {
@@ -288,7 +367,7 @@ fn read_child(
                 }
             }
         }
-        if descriptors[2].revents != 0 {
+        if stderr_ready {
             match read(stderr.as_mut().unwrap(), &mut bytes)? {
                 0 => stderr = None,
                 count => {

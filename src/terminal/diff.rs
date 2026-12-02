@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+use crate::platform::OsStringExt;
+use std::ffi::OsString;
 
 pub(super) const SHOW_ARGS: &[&str] = &[
     "show",
@@ -454,6 +455,7 @@ pub(super) fn pathname(path: &[u8], prefix: &[u8]) -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
 
     #[test]
@@ -470,6 +472,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stat_jump_and_hunk_origins_preserve_git_path_bytes() {
         let mut patch = Patch::default();

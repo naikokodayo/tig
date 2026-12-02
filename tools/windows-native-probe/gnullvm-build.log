@@ -1,0 +1,152 @@
+Apple Silicon host cross-build. The Windows executables and test executables were linked, never executed.
+Temporary toolchain and build paths are represented as $scratch; checkout is $repo.
+
+$ git rev-parse HEAD
+1aac851c4ff8d47242d9443ca27762e1250ae951
+
+$ uname -sm; rustc -Vv; cargo -V; x86_64-w64-mingw32-clang --version
+Darwin arm64
+rustc 1.97.0 (2d8144b78 2026-07-07)
+binary: rustc
+commit-hash: 2d8144b7880597b6e6d3dfd63a9a9efae3f533d3
+commit-date: 2026-07-07
+host: aarch64-apple-darwin
+release: 1.97.0
+LLVM version: 22.1.6
+cargo 1.97.0 (c980f4866 2026-06-30)
+clang version 22.1.8 (https://github.com/llvm/llvm-project.git ca7933e47d3a3451d81e72ac174dcb5aa28b59d1)
+Target: x86_64-w64-windows-gnu
+Thread model: posix
+InstalledDir: /private$scratch/llvm-mingw-20260616-ucrt-macos-universal/bin
+Configuration file: /private$scratch/llvm-mingw-20260616-ucrt-macos-universal/bin/x86_64-w64-windows-gnu.cfg
+
+$ shasum -a 256 "$scratch/mingw.tar.xz"
+2cab02a2e964bd4aae981150a45985d07c657cfa8d244959eb9e2dcc5eedd7b1  $scratch/mingw.tar.xz
+
+### x86_64-pc-windows-gnullvm
+$ export CC_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang AR_x86_64_pc_windows_gnullvm=llvm-ar CARGO_TARGET_DIR="$scratch/gnullvm-x86_64"
+$ cargo build --locked --offline -j 3 --target x86_64-pc-windows-gnullvm --bin tig --bin tig-pick --config "target.x86_64-pc-windows-gnullvm.linker='x86_64-w64-mingw32-clang'"
+   Compiling tig v0.1.0 ($repo)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 20.76s
+build exit=0
+$ cargo test --no-run --test windows_conpty --locked --offline -j 3 --target x86_64-pc-windows-gnullvm --bin tig --bin tig-pick --config "target.x86_64-pc-windows-gnullvm.linker='x86_64-w64-mingw32-clang'"
+   Compiling tig v0.1.0 ($repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.20s
+  Executable unittests src/main.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/tig-b648702e583c7930.exe)
+  Executable unittests src/bin/tig-pick.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/tig_pick-5825dffd11bf44bc.exe)
+  Executable tests/windows_conpty.rs ($scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/windows_conpty-ae009f6eda0ce97b.exe)
+test link exit=0
+$ file tig.exe tig-pick.exe windows_conpty-*.exe
+$scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/tig.exe:                                  PE32+ executable (console) x86-64, for MS Windows
+$scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/tig-pick.exe:                             PE32+ executable (console) x86-64, for MS Windows
+$scratch/gnullvm-x86_64/x86_64-pc-windows-gnullvm/debug/deps/windows_conpty-ae009f6eda0ce97b.exe: PE32+ executable (console) x86-64, for MS Windows
+$ llvm-readobj --file-headers --coff-imports tig.exe (selected lines)
+  Machine: IMAGE_FILE_MACHINE_AMD64 (0x8664)
+  Name: api-ms-win-core-synch-l1-2-0.dll
+  Name: api-ms-win-crt-environment-l1-1-0.dll
+  Name: api-ms-win-crt-heap-l1-1-0.dll
+  Name: api-ms-win-crt-locale-l1-1-0.dll
+  Name: api-ms-win-crt-math-l1-1-0.dll
+  Name: api-ms-win-crt-private-l1-1-0.dll
+  Name: api-ms-win-crt-runtime-l1-1-0.dll
+  Name: api-ms-win-crt-stdio-l1-1-0.dll
+  Name: api-ms-win-crt-string-l1-1-0.dll
+  Name: api-ms-win-crt-time-l1-1-0.dll
+  Name: bcryptprimitives.dll
+  Name: kernel32.dll
+  Name: libunwind.dll
+  Name: ntdll.dll
+  Name: shell32.dll
+  Name: user32.dll
+  Name: userenv.dll
+  Name: ws2_32.dll
+  Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CUI (0x3)
+$ llvm-readobj --file-headers --coff-imports tig-pick.exe (selected lines)
+  Machine: IMAGE_FILE_MACHINE_AMD64 (0x8664)
+  Name: api-ms-win-core-synch-l1-2-0.dll
+  Name: api-ms-win-crt-environment-l1-1-0.dll
+  Name: api-ms-win-crt-heap-l1-1-0.dll
+  Name: api-ms-win-crt-locale-l1-1-0.dll
+  Name: api-ms-win-crt-math-l1-1-0.dll
+  Name: api-ms-win-crt-private-l1-1-0.dll
+  Name: api-ms-win-crt-runtime-l1-1-0.dll
+  Name: api-ms-win-crt-stdio-l1-1-0.dll
+  Name: api-ms-win-crt-string-l1-1-0.dll
+  Name: api-ms-win-crt-time-l1-1-0.dll
+  Name: bcryptprimitives.dll
+  Name: kernel32.dll
+  Name: libunwind.dll
+  Name: ntdll.dll
+  Name: shell32.dll
+  Name: user32.dll
+  Name: userenv.dll
+  Name: ws2_32.dll
+  Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CUI (0x3)
+
+### aarch64-pc-windows-gnullvm
+$ export CC_aarch64_pc_windows_gnullvm=aarch64-w64-mingw32-clang AR_aarch64_pc_windows_gnullvm=llvm-ar CARGO_TARGET_DIR="$scratch/gnullvm-aarch64"
+$ cargo build --locked --offline -j 3 --target aarch64-pc-windows-gnullvm --bin tig --bin tig-pick --config "target.aarch64-pc-windows-gnullvm.linker='aarch64-w64-mingw32-clang'"
+   Compiling tig v0.1.0 ($repo)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 21.16s
+build exit=0
+$ cargo test --no-run --test windows_conpty --locked --offline -j 3 --target aarch64-pc-windows-gnullvm --bin tig --bin tig-pick --config "target.aarch64-pc-windows-gnullvm.linker='aarch64-w64-mingw32-clang'"
+   Compiling tig v0.1.0 ($repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.21s
+  Executable unittests src/main.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/tig-e1e1d3fcc8af758d.exe)
+  Executable unittests src/bin/tig-pick.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/tig_pick-bfcbb3d0e2e8a5c2.exe)
+  Executable tests/windows_conpty.rs ($scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/windows_conpty-7cd5b1eff010056d.exe)
+test link exit=0
+$ file tig.exe tig-pick.exe windows_conpty-*.exe
+$scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/tig.exe:                                  PE32+ executable (console) Aarch64, for MS Windows
+$scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/tig-pick.exe:                             PE32+ executable (console) Aarch64, for MS Windows
+$scratch/gnullvm-aarch64/aarch64-pc-windows-gnullvm/debug/deps/windows_conpty-7cd5b1eff010056d.exe: PE32+ executable (console) Aarch64, for MS Windows
+$ llvm-readobj --file-headers --coff-imports tig.exe (selected lines)
+  Machine: IMAGE_FILE_MACHINE_ARM64 (0xAA64)
+  Name: api-ms-win-core-synch-l1-2-0.dll
+  Name: api-ms-win-crt-environment-l1-1-0.dll
+  Name: api-ms-win-crt-heap-l1-1-0.dll
+  Name: api-ms-win-crt-locale-l1-1-0.dll
+  Name: api-ms-win-crt-math-l1-1-0.dll
+  Name: api-ms-win-crt-private-l1-1-0.dll
+  Name: api-ms-win-crt-runtime-l1-1-0.dll
+  Name: api-ms-win-crt-stdio-l1-1-0.dll
+  Name: api-ms-win-crt-string-l1-1-0.dll
+  Name: api-ms-win-crt-time-l1-1-0.dll
+  Name: bcryptprimitives.dll
+  Name: kernel32.dll
+  Name: libunwind.dll
+  Name: ntdll.dll
+  Name: shell32.dll
+  Name: user32.dll
+  Name: userenv.dll
+  Name: ws2_32.dll
+  Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CUI (0x3)
+$ llvm-readobj --file-headers --coff-imports tig-pick.exe (selected lines)
+  Machine: IMAGE_FILE_MACHINE_ARM64 (0xAA64)
+  Name: api-ms-win-core-synch-l1-2-0.dll
+  Name: api-ms-win-crt-environment-l1-1-0.dll
+  Name: api-ms-win-crt-heap-l1-1-0.dll
+  Name: api-ms-win-crt-locale-l1-1-0.dll
+  Name: api-ms-win-crt-math-l1-1-0.dll
+  Name: api-ms-win-crt-private-l1-1-0.dll
+  Name: api-ms-win-crt-runtime-l1-1-0.dll
+  Name: api-ms-win-crt-stdio-l1-1-0.dll
+  Name: api-ms-win-crt-string-l1-1-0.dll
+  Name: api-ms-win-crt-time-l1-1-0.dll
+  Name: bcryptprimitives.dll
+  Name: kernel32.dll
+  Name: libunwind.dll
+  Name: ntdll.dll
+  Name: shell32.dll
+  Name: user32.dll
+  Name: userenv.dll
+  Name: ws2_32.dll
+  Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CUI (0x3)
+
+### aarch64-apple-darwin regressions
+$ CARGO_TARGET_DIR="$scratch/probe-host" cargo test --locked --offline -j 2 --bin tig --bin tig-pick
+     Running unittests src/main.rs ($scratch/probe-host/debug/deps/tig-8087726a273ed4fe)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+     Running unittests src/bin/tig-pick.rs ($scratch/probe-host/debug/deps/tig_pick-312d93faba5b62e1)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+macOS tests exit=0

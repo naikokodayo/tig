@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::config::Config;
+use crate::platform::PrivateOpenOptions;
 use std::{
     collections::{HashSet, VecDeque},
     env,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -31,8 +31,8 @@ impl History {
             return Self::default();
         }
 
-        let home = env::var_os("HOME")
-            .filter(|home| !home.is_empty())
+        let home = crate::platform::home_directory()
+            .filter(|home| !home.as_os_str().is_empty())
             .map(|home| cwd.join(home));
         let primary = if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|xdg| !xdg.is_empty())
         {
@@ -49,11 +49,10 @@ impl History {
                     .read(true)
                     .append(true)
                     .create(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NONBLOCK)
+                    .private_nonblocking()
                     .open(path)
                     .and_then(|file| file.metadata())
-                    .is_ok_and(|metadata| metadata.is_file())
+                    .is_ok_and(|metadata| crate::platform::regular_metadata(&metadata))
             })
             .or_else(|| home.map(|home| home.join(".tig_history")));
 
@@ -66,7 +65,7 @@ impl History {
         if let Some(path) = &history.path {
             let result = File::options()
                 .read(true)
-                .custom_flags(libc::O_NONBLOCK)
+                .private_nonblocking()
                 .open(path)
                 .and_then(|file| {
                     if !file.metadata()?.is_file() {
@@ -150,7 +149,7 @@ impl Drop for History {
         let Ok(mut file) = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .private_nonblocking()
             .open(&temp)
         else {
             return;

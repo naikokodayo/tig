@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::git::trace::TraceCommand as _;
-use std::{
-    ffi::OsStr,
-    io::Write,
-    os::{fd::FromRawFd, unix::ffi::OsStrExt},
-    path::{Path, PathBuf},
-};
+#[cfg(unix)]
+use std::os::fd::FromRawFd;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::{ffi::OsStr, io::Write, path::Path};
 
 impl Browser {
     pub(in crate::terminal) fn disable_editor_line_number(&mut self) {
@@ -120,21 +119,26 @@ impl Browser {
                 }));
             }
             let name = path.file_name().unwrap_or(OsStr::new("unknown"));
-            let suffix_len = i32::try_from(name.len() + 1).map_err(io::Error::other)?;
-            let mut template = std::env::temp_dir()
-                .join("tigblob.XXXXXX.")
-                .into_os_string()
-                .into_vec();
-            template.extend_from_slice(name.as_bytes());
-            template.push(0);
-            // SAFETY: the mutable NUL-terminated template has six Xs before the suffix.
-            let fd = unsafe { libc::mkstemps(template.as_mut_ptr().cast(), suffix_len) };
-            if fd == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            template.pop();
-            let path = PathBuf::from(OsString::from_vec(template));
-            let mut file = unsafe { File::from_raw_fd(fd) };
+            #[cfg(unix)]
+            let (path, mut file) = {
+                let suffix_len = i32::try_from(name.len() + 1).map_err(io::Error::other)?;
+                let mut template = std::env::temp_dir()
+                    .join("tigblob.XXXXXX.")
+                    .into_os_string()
+                    .into_vec();
+                template.extend_from_slice(name.as_bytes());
+                template.push(0);
+                // SAFETY: the mutable NUL-terminated template has six Xs before the suffix.
+                let fd = unsafe { libc::mkstemps(template.as_mut_ptr().cast(), suffix_len) };
+                if fd == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                template.pop();
+                let path = PathBuf::from(OsString::from_vec(template));
+                (path, unsafe { File::from_raw_fd(fd) })
+            };
+            #[cfg(windows)]
+            let (path, mut file) = crate::platform::windows::temp::file(name)?;
             if let Err(error) = file.write_all(&output.stdout) {
                 let _ = std::fs::remove_file(&path);
                 return Err(error);
@@ -154,12 +158,17 @@ impl Browser {
                 path.to_owned()
             }
         };
-        let mut shell = editor;
-        shell.push(" \"$@\"");
-        let mut command = Command::new("/bin/sh");
-        command
-            .args([OsStr::new("-c"), &shell, OsStr::new("tig-editor")])
-            .current_dir(root.as_ref().unwrap_or(&self.context.cwd));
+        #[cfg(unix)]
+        let mut command = {
+            let mut shell = editor;
+            shell.push(" \"$@\"");
+            let mut command = Command::new("/bin/sh");
+            command.args([OsStr::new("-c"), &shell, OsStr::new("tig-editor")]);
+            command
+        };
+        #[cfg(windows)]
+        let mut command = crate::platform::windows::editor(&editor)?;
+        command.current_dir(root.as_ref().unwrap_or(&self.context.cwd));
         if self.config.enabled(b"editor-line-number", true)
             && let Some(line) = line
         {
