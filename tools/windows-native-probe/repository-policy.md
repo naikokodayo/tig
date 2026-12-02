@@ -1,5 +1,7 @@
 # Windows 本地仓库读取策略
 
+本文记录 `33b5b69` 读取阶段。后续的单文件索引操作和 Linux 合并见 [Windows 索引写入与 Linux 合并](ntfs-index.md)。
+
 基于 `72cc40c0` 的 Windows 工作区继续实现。Windows 的共享 Git 请求经本进程的内部启动入口转发给受信任的 Git for Windows `git.exe`。默认从 PATH 的绝对目录选取，可用 `TIG_NATIVE_GIT` 指定绝对 exe 路径。仅支持固定本地 NTFS 盘上的普通工作树。裸仓库、链接工作树、重解析的仓库入口、备用对象目录、promisor packs 和未知仓库配置均返回诊断。内置状态、历史、提交 diff、引用和 blob 读取使用同一策略。pager 仍消费独立的 stdin。Windows 上的历史、diff、status 和 pick 尚待原生验收。
 
 ## 安全边界

@@ -32,7 +32,7 @@ fn ordinary(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
-fn pin_directory(path: &Path) -> io::Result<File> {
+pub(super) fn pin_directory(path: &Path) -> io::Result<File> {
     let directory = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -45,7 +45,7 @@ fn pin_directory(path: &Path) -> io::Result<File> {
     Ok(directory)
 }
 
-fn repo(cwd: &Path) -> io::Result<(PathBuf, Vec<File>)> {
+pub(super) fn repo(cwd: &Path) -> io::Result<(PathBuf, Vec<File>)> {
     if !matches!(cwd.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
     {
         return Err(denied("expected a local drive path"));
@@ -151,7 +151,7 @@ fn config_file(root: &Path) -> io::Result<File> {
     Ok(config)
 }
 
-fn git(exe: &Path, cwd: &Path) -> Command {
+pub(super) fn git(exe: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(exe);
     command.current_dir(cwd).env_clear();
     if let Some(system) = std::env::var_os("SystemRoot") {
@@ -176,6 +176,9 @@ fn git(exe: &Path, cwd: &Path) -> Command {
 }
 
 pub(crate) fn editable_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    if !ordinary(&fs::symlink_metadata(root)?) {
+        return Err(denied("working tree root cannot be a reparse point"));
+    }
     let path = path
         .to_str()
         .filter(|path| relative_path(path))
@@ -185,6 +188,9 @@ pub(crate) fn editable_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
         let Component::Normal(component) = component else {
             return Err(denied("editor path must be a normal working tree file"));
         };
+        if component.eq_ignore_ascii_case(".git") || component.as_encoded_bytes().contains(&b'~') {
+            return Err(denied("Git metadata and short aliases are unsupported"));
+        }
         cursor.push(component);
         if !ordinary(&fs::symlink_metadata(&cursor)?) {
             return Err(denied("editor paths cannot cross reparse points"));
@@ -196,7 +202,7 @@ pub(crate) fn editable_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
     Ok(cursor)
 }
 
-fn git_executable() -> io::Result<PathBuf> {
+pub(super) fn git_executable() -> io::Result<PathBuf> {
     if let Some(path) = std::env::var_os("TIG_NATIVE_GIT") {
         let executable = Path::new(&path);
         if !executable.is_absolute()
@@ -211,16 +217,9 @@ fn git_executable() -> io::Result<PathBuf> {
     native_program(OsStr::new("git.exe"))
 }
 
-pub(crate) fn run(args: &[OsString]) -> io::Result<ExitStatus> {
-    let (verb, sub) = validate(args)?;
-    if std::env::var_os("GIT_WORK_TREE").is_some() {
-        return Err(denied("Git worktree overrides are unsupported"));
-    }
-    let cwd = std::env::current_dir()?;
-    let (root, _directories) = repo(&cwd)?;
-    let exe = git_executable()?;
-    let _config = config_file(&root)?;
-    let config = git(&exe, &root)
+pub(super) fn checked_config(exe: &Path, root: &Path) -> io::Result<File> {
+    let _config = config_file(root)?;
+    let config = git(exe, root)
         .args(["config", "--no-includes", "--null", "--list", "--file"])
         .arg(root.join(".git/config"))
         .stdin(Stdio::null())
@@ -229,6 +228,18 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<ExitStatus> {
         return Err(denied("cannot validate repository config"));
     }
     allowed_config(&config.stdout)?;
+    Ok(_config)
+}
+
+pub(crate) fn run(args: &[OsString]) -> io::Result<ExitStatus> {
+    let (verb, sub) = validate(args)?;
+    if std::env::var_os("GIT_WORK_TREE").is_some() {
+        return Err(denied("Git worktree overrides are unsupported"));
+    }
+    let cwd = std::env::current_dir()?;
+    let (root, _directories) = repo(&cwd)?;
+    let exe = git_executable()?;
+    let _config = checked_config(&exe, &root)?;
     let git_dir = root.join(".git");
     let literal = usize::from(args.first().is_some_and(|arg| arg == "--literal-pathspecs"));
     let cwd = if sub > literal {

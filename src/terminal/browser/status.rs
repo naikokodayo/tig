@@ -333,6 +333,7 @@ impl Status {
         self.repo.work_tree.as_ref().unwrap()
     }
 
+    #[cfg(unix)]
     pub(super) fn git_dir(&self) -> &Path {
         &self.repo.git_dir
     }

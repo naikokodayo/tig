@@ -948,6 +948,24 @@ impl Browser {
             self.report(Some("Invalid external command flags".into()));
             return Ok(());
         }
+        #[cfg(windows)]
+        if matches!(args.first().map(Vec::as_slice), Some(b"?git" | b"!git"))
+            && args.get(1).is_some_and(|verb| {
+                matches!(
+                    verb.as_slice(),
+                    b"checkout"
+                        | b"reset"
+                        | b"commit"
+                        | b"cherry-pick"
+                        | b"stash"
+                        | b"branch"
+                        | b"mergetool"
+                )
+            })
+        {
+            self.report(Some("This Git write binding is disabled on Windows".into()));
+            return Ok(());
+        }
         let prefix = args[0]
             .iter()
             .take_while(|&&byte| b"!@?<+>".contains(&byte))

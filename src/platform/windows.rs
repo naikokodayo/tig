@@ -13,6 +13,7 @@ use std::{
 
 pub(crate) mod console;
 pub(crate) mod git;
+pub(crate) mod index;
 pub(crate) mod job;
 pub(crate) mod temp;
 

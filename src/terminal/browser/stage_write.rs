@@ -10,6 +10,7 @@ use crate::git::trace::TraceCommand as _;
 use crate::platform::OsStrExt;
 #[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::{
     ffi::OsStr,
     fs::{self, FileTimes, OpenOptions},
@@ -21,6 +22,7 @@ use std::{
 pub(super) struct WriteSelection {
     selection: Selection,
     changes: Vec<Change>,
+    #[cfg(unix)]
     preview: Option<Vec<u8>>,
     patch: Option<Vec<u8>>,
     discard: bool,
@@ -60,11 +62,6 @@ impl Browser {
     }
 
     fn prepare_stage_write(&self, request: &[u8], width: usize) -> io::Result<WriteSelection> {
-        if cfg!(windows) {
-            return Err(invalid(
-                "Index and worktree mutations are not enabled on Windows",
-            ));
-        }
         let pane = self.panes[self.focus].as_ref().unwrap();
         let status = self
             .stage_status()
@@ -72,6 +69,15 @@ impl Browser {
         let selection = self
             .selected_change()
             .ok_or_else(|| invalid("Nothing to update"))?;
+        #[cfg(windows)]
+        if request != b"status-update"
+            || pane.stage.is_some()
+            || !selection.change.as_ref().is_some_and(|change| {
+                change.old_path.is_none() && matches!(change.code, b'M' | b'A' | b'?')
+            })
+        {
+            return Err(invalid("Windows supports staging or unstaging one regular file from status; discard and partial updates are disabled"));
+        }
         let discard = request == b"status-revert";
         let partial = matches!(request, b"stage-update-line" | b"stage-update-part");
         if pane.loading() || self.panes[0].as_ref().unwrap().loading() {
@@ -161,6 +167,7 @@ impl Browser {
         {
             return Err(invalid("Expand untracked directories before staging"));
         }
+        #[cfg(unix)]
         let preview = (pane.stage.is_some() && selection.group != Group::Untracked).then(|| {
             pane.stage_original
                 .as_ref()
@@ -170,6 +177,7 @@ impl Browser {
         Ok(WriteSelection {
             selection: selection.clone(),
             changes,
+            #[cfg(unix)]
             preview,
             patch,
             discard,
@@ -279,6 +287,31 @@ impl Browser {
         )?)
     }
 
+    #[cfg(windows)]
+    fn apply_stage_write(&self, write: &WriteSelection) -> io::Result<()> {
+        let status = self
+            .stage_status()
+            .ok_or_else(|| invalid("Open the status view and select a file"))?;
+        let [change] = write.changes.as_slice() else {
+            return Err(invalid("Select one regular file to stage or unstage"));
+        };
+        if write.discard || write.patch.is_some() || write.selection.change.as_ref() != Some(change)
+        {
+            return Err(invalid("This Windows index operation is unsupported"));
+        }
+        let mut transaction = crate::platform::windows::index::Edit::begin(
+            status.root(),
+            std::path::Path::new(&change.path),
+        )?;
+        if !self.current_changes()?[write.selection.group as usize].contains(change) {
+            return Err(invalid(
+                "Selected changes are stale. Review the refreshed status",
+            ));
+        }
+        transaction.apply(write.selection.group == Group::Staged)
+    }
+
+    #[cfg(unix)]
     fn apply_stage_write(&self, write: &WriteSelection) -> io::Result<()> {
         let status = self
             .stage_status()
@@ -372,6 +405,7 @@ impl Browser {
 
 // Reserve Git's real lock before revalidation. Git mutates a private copy and
 // retains its normal locking and failure semantics on that copy.
+#[cfg(unix)]
 struct IndexTransaction {
     index: PathBuf,
     lock: PathBuf,
@@ -380,6 +414,7 @@ struct IndexTransaction {
     committed: bool,
 }
 
+#[cfg(unix)]
 impl IndexTransaction {
     fn new(index: PathBuf) -> io::Result<Self> {
         let index = match fs::canonicalize(&index) {
@@ -413,14 +448,6 @@ impl IndexTransaction {
             let name = unsafe { CStr::from_ptr(dir) }.to_bytes();
             transaction.copy = Path::new(OsStr::from_bytes(name)).join("index");
         }
-        #[cfg(windows)]
-        {
-            transaction.copy = crate::platform::windows::temp::directory(
-                transaction.index.parent().unwrap(),
-                "tig-index",
-            )?
-            .join("index");
-        }
         match File::open(&transaction.index) {
             Ok(mut existing) => {
                 let metadata = existing.metadata()?;
@@ -448,6 +475,7 @@ impl IndexTransaction {
     }
 }
 
+#[cfg(unix)]
 impl Drop for IndexTransaction {
     fn drop(&mut self) {
         if !self.committed {

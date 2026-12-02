@@ -156,6 +156,11 @@ fn child(
         ("TIGRC_SYSTEM", OsStr::new("")),
         ("TIGRC_USER", OsStr::new("")),
     ];
+    vars.retain(|(key, _)| {
+        !extra_env
+            .iter()
+            .any(|(extra, _)| extra.eq_ignore_ascii_case(key))
+    });
     vars.extend_from_slice(extra_env);
     vars.sort_unstable_by_key(|(key, _)| key.to_ascii_uppercase());
     for (key, value) in vars {
@@ -567,5 +572,157 @@ fn pick_and_restore_fixture() -> io::Result<()> {
         String::from_utf8_lossy(&result.stdout).trim()
     );
     println!("TIG-MODES-RESTORED");
+    Ok(())
+}
+
+fn status_action(
+    root: &Path,
+    git: &Path,
+    key: u8,
+    env: &[(&str, &OsStr)],
+    done: impl FnOnce(&Receiver<Vec<u8>>, &mut Vec<u8>) -> io::Result<()>,
+) -> io::Result<()> {
+    let (console, mut keyboard, screen) = open_console()?;
+    let mut vars = vec![("TIG_NATIVE_GIT", git.as_os_str())];
+    vars.extend_from_slice(env);
+    let process = child(
+        &bin("tig").canonicalize()?,
+        "status",
+        &console,
+        None,
+        Some(root),
+        &vars,
+    )?;
+    let mut seen = Vec::new();
+    wait_screen(&screen, &mut seen, "window-fixture.txt")?;
+    keyboard.write_all(b"/window-fixture.txt\r")?;
+    keyboard.write_all(&[key])?;
+    done(&screen, &mut seen)?;
+    keyboard.write_all(b"q")?;
+    let mut exit = 1;
+    // SAFETY: the child and exit-code output remain live for both calls.
+    unsafe {
+        assert_eq!(
+            WaitForSingleObject(process.0.as_raw_handle(), 10_000),
+            WAIT_OBJECT_0
+        );
+        ok(GetExitCodeProcess(process.0.as_raw_handle(), &mut exit))?;
+    }
+    assert_eq!(exit, 0);
+    Ok(())
+}
+
+fn until(mut matches: impl FnMut() -> bool) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !matches() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other(
+                "Timed out waiting for isolated worktree or index update",
+            ));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+#[test]
+fn status_index_updates_and_native_editor_on_isolated_worktree() -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let fixture = Fixture::new()?;
+    let root = &fixture.0;
+    let git = git_exe()?;
+    let path = root.join("界-window-fixture.txt");
+    let canary = root.join("unselected-canary.txt");
+    let index = root.join(".git/index");
+    let index_lock = root.join(".git/index.lock");
+    fixture_git(&git, root, &["init", "-q"])?;
+    fs::write(&path, b"before\n")?;
+    fs::write(&canary, b"canary\n")?;
+    fixture_git(
+        &git,
+        root,
+        &[
+            "add",
+            "--",
+            "界-window-fixture.txt",
+            "unselected-canary.txt",
+        ],
+    )?;
+    fixture_git(&git, root, &["commit", "-qm", "index fixture"])?;
+    // An otherwise enabled write hook must never run from Tig's fixed index operation.
+    fs::write(
+        root.join(".git/hooks/post-index-change"),
+        b"#!/bin/sh\nprintf unexpected > unselected-canary.txt\n",
+    )?;
+    fs::write(&path, b"working change\n")?;
+    fs::write(&canary, b"unselected change\n")?;
+    let original = fs::read(&index)?;
+
+    fs::write(&index_lock, b"already locked")?;
+    status_action(root, &git, b'u', &[], |screen, seen| {
+        wait_screen(screen, seen, "index.lock already exists")
+    })?;
+    assert_eq!(fs::read(&index)?, original);
+    assert_eq!(fs::read(&index_lock)?, b"already locked");
+    fs::remove_file(&index_lock)?;
+
+    status_action(root, &git, b'u', &[], |_, _| {
+        until(|| fs::read(&index).is_ok_and(|current| current != original))
+    })?;
+    let staged = fixture_git(&git, root, &["diff", "--cached", "--name-only", "-z"])?;
+    assert_eq!(staged, "界-window-fixture.txt\0".as_bytes());
+    assert_eq!(fs::read(&path)?, b"working change\n");
+    assert_eq!(fs::read(&canary)?, b"unselected change\n");
+    let staged_bytes = fs::read(&index)?;
+
+    let reader = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&index)?;
+    status_action(root, &git, b'u', &[], |screen, seen| {
+        wait_screen(screen, seen, "Could not replace Git index")
+    })?;
+    drop(reader);
+    assert_eq!(fs::read(&index)?, staged_bytes);
+    assert!(!index_lock.exists());
+
+    status_action(root, &git, b'u', &[], |_, _| {
+        until(|| fs::read(&index).is_ok_and(|current| current != staged_bytes))
+    })?;
+    assert!(fixture_git(&git, root, &["diff", "--cached", "--name-only", "-z"])?.is_empty());
+    assert_eq!(fs::read(&path)?, b"working change\n");
+    assert!(!index_lock.exists());
+
+    status_action(root, &git, b'!', &[], |screen, seen| {
+        wait_screen(screen, seen, "Windows supports staging")
+    })?;
+    assert_eq!(fs::read(&path)?, b"working change\n");
+
+    let config = root.join("editor.tigrc");
+    fs::write(&config, b"set editor-line-number = no\n")?;
+    let script = root.join("editor fixture.ps1");
+    fs::write(&script, b"param([string]$Path)\nif ([IO.Path]::GetFullPath($Path) -ine [IO.Path]::GetFullPath($env:TIG_EXPECT_EDITOR_PATH)) { exit 31 }\n[IO.File]::WriteAllText($Path, 'edited by native process')\n")?;
+    let powershell = PathBuf::from(std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?)
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let editor = format!(
+        "\"{}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+        powershell.display(),
+        script.display()
+    );
+    status_action(
+        root,
+        &git,
+        b'e',
+        &[
+            ("TIGRC_USER", config.as_os_str()),
+            ("TIG_EDITOR", OsStr::new(&editor)),
+            ("TIG_EXPECT_EDITOR_PATH", path.as_os_str()),
+        ],
+        |_, _| until(|| fs::read(&path).is_ok_and(|bytes| bytes == b"edited by native process")),
+    )?;
+    assert_eq!(fs::read(&canary)?, b"unselected change\n");
+    assert!(fixture_git(&git, root, &["diff", "--cached", "--name-only", "-z"])?.is_empty());
     Ok(())
 }
