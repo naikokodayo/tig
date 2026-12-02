@@ -520,32 +520,50 @@ fn repository_pick_status_diff_and_no_write_controls() -> io::Result<()> {
 
     let (console, mut keyboard, screen) = open_console()?;
     let pick = bin("tig-pick").canonicalize()?;
+    let (stdin, input_writer) = inherited_pipe()?;
+    let (diagnostics, output_writer) = inherited_pipe()?;
     let process = child(
         &std::env::current_exe()?,
         "--ignored --exact pick_and_restore_fixture --nocapture",
         &console,
-        None,
+        Some((&stdin, &output_writer)),
         Some(root),
         &[
             ("TIG_NATIVE_GIT", git.as_os_str()),
             ("TIG_CONPTY_PICK_EXE", pick.as_os_str()),
+            ("TIG_CONPTY_PICK_OID", OsStr::new(oid)),
         ],
     )?;
+    drop((stdin, input_writer, output_writer));
+    let diagnostics = drain(diagnostics);
     let mut seen = Vec::new();
-    wait_screen(&screen, &mut seen, "TIG-CONPTY-HEAD")?;
+    if let Err(error) = wait_screen(&screen, &mut seen, "TIG-CONPTY-HEAD") {
+        let output: Vec<_> = diagnostics.try_iter().flatten().collect();
+        return Err(io::Error::other(format!(
+            "{error}; wrapper output={:?}",
+            String::from_utf8_lossy(&output)
+        )));
+    }
     keyboard.write_all(b"\r")?;
-    wait_screen(&screen, &mut seen, &format!("TIG-PICK:{oid}"))?;
-    wait_screen(&screen, &mut seen, "TIG-MODES-RESTORED")?;
     let mut exit = 1;
     // SAFETY: the test wrapper handle remains live until after both process operations.
-    unsafe {
-        assert_eq!(
-            WaitForSingleObject(process.0.as_raw_handle(), 10_000),
-            WAIT_OBJECT_0
-        );
-        ok(GetExitCodeProcess(process.0.as_raw_handle(), &mut exit))?;
+    let wait = unsafe {
+        let wait = WaitForSingleObject(process.0.as_raw_handle(), 10_000);
+        if wait == WAIT_OBJECT_0 {
+            ok(GetExitCodeProcess(process.0.as_raw_handle(), &mut exit))?;
+        }
+        wait
+    };
+    let mut output = Vec::new();
+    while let Ok(chunk) = diagnostics.recv_timeout(Duration::from_millis(250)) {
+        output.extend(chunk);
     }
-    assert_eq!(exit, 0);
+    assert_eq!(
+        (wait, exit),
+        (WAIT_OBJECT_0, 0),
+        "wrapper output={:?}",
+        String::from_utf8_lossy(&output)
+    );
     assert_eq!(snapshot(root)?, before);
 
     fs::write(root.join("文件.txt"), b"tracked after\n")?;
@@ -593,9 +611,8 @@ fn repository_pick_status_diff_and_no_write_controls() -> io::Result<()> {
 #[test]
 #[ignore = "launched inside the repository ConPTY test"]
 fn pick_and_restore_fixture() -> io::Result<()> {
-    let Some(exe) = std::env::var_os("TIG_CONPTY_PICK_EXE") else {
-        return Ok(());
-    };
+    let exe = std::env::var_os("TIG_CONPTY_PICK_EXE").ok_or(io::ErrorKind::NotFound)?;
+    let oid = std::env::var("TIG_CONPTY_PICK_OID").map_err(io::Error::other)?;
     use windows_sys::Win32::System::Console::{GetConsoleMode, GetConsoleOutputCP};
     let input = OpenOptions::new().read(true).open("CONIN$")?;
     let output = OpenOptions::new().read(true).open("CONOUT$")?;
@@ -611,13 +628,9 @@ fn pick_and_restore_fixture() -> io::Result<()> {
     let before = modes()?;
     // The wrapper may inherit non-console stdin even while attached to the pseudoconsole.
     let result = Command::new(exe).stdin(input.try_clone()?).output()?;
-    assert!(result.status.success(), "{:?}", result);
-    assert_eq!(modes()?, before);
-    println!(
-        "\nTIG-PICK:{}",
-        String::from_utf8_lossy(&result.stdout).trim()
-    );
-    println!("TIG-MODES-RESTORED");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, format!("{oid}\n").as_bytes(), "{result:?}");
+    assert_eq!(modes()?, before, "{result:?}");
     Ok(())
 }
 
@@ -658,13 +671,21 @@ fn status_action(
     Ok(())
 }
 
-fn until(mut matches: impl FnMut() -> bool) -> io::Result<()> {
+fn until(
+    screen: &Receiver<Vec<u8>>,
+    seen: &mut Vec<u8>,
+    expected: &str,
+    mut matches: impl FnMut() -> bool,
+) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while !matches() {
         if Instant::now() >= deadline {
-            return Err(io::Error::other(
-                "Timed out waiting for isolated worktree or index update",
-            ));
+            seen.extend(screen.try_iter().flatten());
+            return Err(io::Error::other(format!(
+                "Timed out waiting for {expected}; screen={:?}; raw={:?}",
+                screen_text(seen),
+                String::from_utf8_lossy(seen)
+            )));
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -714,8 +735,10 @@ fn status_index_updates_and_native_editor_on_isolated_worktree() -> io::Result<(
     assert_eq!(fs::read(&index_lock)?, b"already locked");
     fs::remove_file(&index_lock)?;
 
-    status_action(root, &git, b'u', &[], |_, _| {
-        until(|| fs::read(&index).is_ok_and(|current| current != original))
+    status_action(root, &git, b'u', &[], |screen, seen| {
+        until(screen, seen, "staging selected file", || {
+            fs::read(&index).is_ok_and(|current| current != original)
+        })
     })?;
     let staged = fixture_git(&git, root, &["diff", "--cached", "--name-only", "-z"])?;
     assert_eq!(staged, "界-window-fixture.txt\0".as_bytes());
@@ -734,8 +757,10 @@ fn status_index_updates_and_native_editor_on_isolated_worktree() -> io::Result<(
     assert_eq!(fs::read(&index)?, staged_bytes);
     assert!(!index_lock.exists());
 
-    status_action(root, &git, b'u', &[], |_, _| {
-        until(|| fs::read(&index).is_ok_and(|current| current != staged_bytes))
+    status_action(root, &git, b'u', &[], |screen, seen| {
+        until(screen, seen, "unstaging selected file", || {
+            fs::read(&index).is_ok_and(|current| current != staged_bytes)
+        })
     })?;
     assert!(fixture_git(&git, root, &["diff", "--cached", "--name-only", "-z"])?.is_empty());
     assert_eq!(fs::read(&path)?, b"working change\n");
@@ -766,7 +791,11 @@ fn status_index_updates_and_native_editor_on_isolated_worktree() -> io::Result<(
             ("TIG_EDITOR", OsStr::new(&editor)),
             ("TIG_EXPECT_EDITOR_PATH", path.as_os_str()),
         ],
-        |_, _| until(|| fs::read(&path).is_ok_and(|bytes| bytes == b"edited by native process")),
+        |screen, seen| {
+            until(screen, seen, "native editor write", || {
+                fs::read(&path).is_ok_and(|bytes| bytes == b"edited by native process")
+            })
+        },
     )?;
     assert_eq!(fs::read(&canary)?, b"unselected change\n");
     assert!(fixture_git(&git, root, &["diff", "--cached", "--name-only", "-z"])?.is_empty());
