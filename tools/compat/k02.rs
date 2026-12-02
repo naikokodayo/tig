@@ -39,7 +39,7 @@ fn log_status_with_input(
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?)
         .spawn()?;
-    // macOS script sends Ctrl-D to the PTY when its input closes.
+    // Hold the input open for cases where script must not inject a PTY EOF.
     let input = child.stdin.take();
     let status = child.wait()?;
     drop(input);
@@ -254,21 +254,14 @@ fn run_suite(
     fs::create_dir(&home)?;
     let runner = env::current_exe()?.canonicalize()?;
     let mut make = command("/usr/bin/script");
-    make.args([
-        "-q",
-        "/dev/null",
-        "/usr/bin/make",
-        "-k",
-        "test",
-        "V=1",
-        "CC=/usr/bin/clang",
-    ])
-    .env("K02_TEST_SHELL", "1")
-    .env("TEST_OPTS", "verbose")
-    .env("HOME", home)
-    .env("GIT_CEILING_DIRECTORIES", root)
-    .current_dir(source)
-    .arg(format!("TEST_SHELL={}", runner.display()));
+    let shell = format!("TEST_SHELL={}", runner.display());
+    let mut make_args = vec!["/usr/bin/make", "-k", "test", "V=1"];
+    make_args.push(if cfg!(target_os = "macos") {
+        "CC=/usr/bin/clang"
+    } else {
+        "CC=/usr/bin/cc"
+    });
+    make_args.push(&shell);
     if let Some(tig) = candidate {
         let bin = root.join("candidate-bin");
         fs::create_dir(&bin)?;
@@ -278,12 +271,21 @@ fn run_suite(
         } else {
             make.env("K02_WITHOUT_GRAPH", "1");
         }
-        make.env("PATH", format!("{}:{PATH}", bin.display())).args([
-            "SYSTEM_TIG=1",
-            "-o",
-            "test/tools/test-graph",
-        ]);
+        make.env("PATH", format!("{}:{PATH}", bin.display()));
+        make_args.extend(["SYSTEM_TIG=1", "-o", "test/tools/test-graph"]);
     }
+    if cfg!(target_os = "macos") {
+        make.args(["-q", "/dev/null"]).args(make_args);
+    } else {
+        // Linux util-linux script accepts a command string. Paths interpolated
+        // into it have already passed safe_path in run_with_input.
+        make.args(["-q", "-e", "-c", &make_args.join(" "), "/dev/null"]);
+    }
+    make.env("K02_TEST_SHELL", "1")
+        .env("TEST_OPTS", "verbose")
+        .env("HOME", home)
+        .env("GIT_CEILING_DIRECTORIES", root)
+        .current_dir(source);
     log_status_with_input(
         &mut make,
         &root.join(format!("{name}.log")),
@@ -306,6 +308,7 @@ fn executable(path: &OsStr) -> io::Result<PathBuf> {
             .arg(&path)
             .arg("-a")
             .arg("-f")
+            .arg(&path)
             .status()?,
         "expected executable file",
     )?;
@@ -317,9 +320,9 @@ fn run(args: &[OsString]) -> io::Result<u8> {
 }
 
 fn run_with_input(args: &[OsString], keep_input_open: bool) -> io::Result<u8> {
-    if !(1..=3).contains(&args.len()) || !cfg!(target_os = "macos") {
+    if !(1..=3).contains(&args.len()) || !cfg!(any(target_os = "macos", target_os = "linux")) {
         return Err(io::Error::other(
-            "macOS usage: k02 NEW-RUN-DIR [CANDIDATE-TIG [CANDIDATE-TEST-GRAPH]]",
+            "macOS/Linux usage: k02 NEW-RUN-DIR [CANDIDATE-TIG [CANDIDATE-TEST-GRAPH]]",
         ));
     }
     let root = Path::new(&args[0]);

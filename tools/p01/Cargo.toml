@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.81"
 license = "GPL-2.0-or-later"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = "0.2"
 vt100 = "0.15"
 
