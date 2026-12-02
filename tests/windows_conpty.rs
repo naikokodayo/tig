@@ -815,7 +815,8 @@ fn status_index_updates_and_native_editor_on_isolated_worktree() -> io::Result<(
         .share_mode(FILE_SHARE_READ)
         .open(&index)?;
     status_action(root, &git, b'u', &[], |screen, seen| {
-        wait_screen(screen, seen, "Could not replace Git index")
+        // ConPTY may split the start of this notification across redraws.
+        wait_screen(screen, seen, "Git index:")
     })?;
     drop(reader);
     assert_eq!(fs::read(&index)?, staged_bytes);

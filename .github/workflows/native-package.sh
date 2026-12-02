@@ -53,6 +53,9 @@ if [[ -n $suffix ]]; then
   RUSTC=$(cygpath -m "${RUSTC%$'\r'}")
   RUSTDOC=$(cygpath -m "${RUSTDOC%$'\r'}")
   cargo=$(cygpath -m "${cargo%$'\r'}")
+  # The unpacked test changes USERPROFILE but uses the same prefetched Cargo registry.
+  CARGO_HOME=$(cygpath -m "${CARGO_HOME:-${USERPROFILE:?}/.cargo}")
+  export CARGO_HOME
 fi
 {
   uname -a
