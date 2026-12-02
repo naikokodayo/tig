@@ -107,6 +107,14 @@ find_native_git() {
 }
 
 "$cargo" fetch --locked --target "$target"
+if [[ -z $suffix ]]; then
+  manifest=tools/p01/Cargo.toml
+  # K02 reuses this runner cache after the smoke fixture home is removed.
+  "$cargo" fetch --locked --target "$target" --manifest-path "$manifest"
+  CARGO_TARGET_DIR="$CARGO_TARGET_DIR/p01" "$cargo" build --locked --offline --release --target "$target" \
+    --manifest-path "$manifest" --bin tig-pty-baseline
+  driver=$CARGO_TARGET_DIR/p01/$target/release/tig-pty-baseline
+fi
 if [[ -n $suffix ]]; then
   native_git=$(find_native_git)
   printf 'git=%s\n' "$native_git" >> "$evidence/native.txt"
@@ -158,11 +166,6 @@ test "$("$work/unpacked/bin/tig$suffix" --version | tr -d '\r')" = "$version"
       git -C "$repo" -c user.name=Smoke -c user.email=smoke@example.invalid commit -qm p01-small
       tig=$work/unpacked/bin/tig
       pick=$work/unpacked/bin/tig-pick
-      manifest=tools/p01/Cargo.toml
-      "$cargo" fetch --locked --target "$target" --manifest-path "$manifest"
-      CARGO_TARGET_DIR="$CARGO_TARGET_DIR/p01" "$cargo" build --locked --offline --release --target "$target" \
-        --manifest-path "$manifest" --bin tig-pty-baseline
-      driver=$CARGO_TARGET_DIR/p01/$target/release/tig-pty-baseline
       export TIG_PTY_TIMEOUT_MS=10000
       "$driver" "$tig" "$repo" "$evidence/history" small
       touch "$repo/untracked.txt"

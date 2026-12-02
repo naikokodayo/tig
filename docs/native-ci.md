@@ -29,6 +29,8 @@ Intel 两个原生 runner 在打包与 PTY 验收后执行完整 K02。入口读
 
 本机用两种架构的 CRLF 候选清单、模拟版本调用及 PE 正负控验证 Windows 选择器；用成功、恢复、仍失败及非预期错误四种预检结果验证 Linux 分支。发行版 profile 已在 Noble 容器通过 parser 检查。四个 GitHub 原生作业仍待重跑。
 
+同轮的 `macos-15-intel` 和 `macos-26-intel` 均通过构建、两产品各 38 项单测、安装和 PTY 验收，随后完整 K02 的离线驱动构建找不到 `vt100`。当时 P01 的下载发生在临时烟测 HOME 内，随夹具一起清理。现在按所选目标在正常 runner Cargo 缓存中预取两份锁图，并在切换 HOME 前离线构建 P01。独立空缓存测试复现了仅预取主锁图时的失败，补齐 P01 后，模拟 K02 的隔离 Cargo home 仅链接缓存即可离线构建 x86_64 驱动并解析主锁图。证据见 `/tmp/tig-intel-cache.AT8txy`。同轮 arm64 原生打包通过。完整 Intel K02 仍待原生重跑。
+
 ## 本地复跑
 
 在 Apple Silicon 主机上从仓库根目录运行。分配独立的 Cargo target 目录，避免与其他工作区的构建共用编译输出。
