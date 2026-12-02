@@ -19,6 +19,42 @@ git log --oneline -10 | tig
 For a bug report, include `tig --version`, `sw_vers`, `uname -m`,
 `git --version`, and the command and keys needed to reproduce the problem.
 
+== Release performance on Apple Silicon
+
+The final PTY benchmark ran on an Apple M1 Pro on AC power, with
+macOS 26.6 (25G5057c) and Apple Git 2.50.1. It compared frozen C
+(`d0e095978f15f90f273cb3dc7c496d65d290afe6`), legacy Rust
+(`4508bc0f8ea07ba7c6a38277774589f17bb90c87`), and Rust with NSH
+(`4aab66d0d4bc94aa44c1bd463566cc8923a0c542`). The three implementations
+ran serially in rotating order across 12 scenarios, with one initial run
+and 30 warm runs per implementation and scenario, for 1,116 samples.
+The candidate passed all 37 numeric budget checks. The PTY action
+assertions passed in 372/372 C, 217/372 legacy Rust, and 372/372 Rust
+with NSH samples.
+
+Warm first-screen p95 (milliseconds):
+
+[cols="2,1,1",options="header"]
+|===
+|Scenario |C |Rust with NSH
+|Split |98.874 |118.654
+|Resize |92.755 |108.588
+|100,000-commit history |451.945 |476.776
+|100,000-commit split |458.222 |465.934
+|===
+
+In the full 100,000-commit split run, quitting before history loaded
+left the candidate’s Git total duration incomplete in Trace2.
+An independent paired run waited for history Git to exit naturally and
+be reaped before measuring idle. Both C and the candidate recorded zero
+CPU ticks and zero PTY bytes in all 30 warm idle samples per side.
+The pair passed the frozen and same-run budgets and verified complete
+Git traces and terminal restoration.
+
+See link:docs/l01-performance-retest.md[the benchmark rerun instructions]
+and https://github.com/naikokodayo/tig/actions/runs/46761859950[the
+successful macOS CI run for the tested candidate].
+
 == Upstream and migration
 
 Tig was created by Jonas Fonseca. The frozen upstream C implementation,
