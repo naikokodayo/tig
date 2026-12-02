@@ -199,12 +199,52 @@ fn spawn_child(command: &mut Command, isolate: bool) -> io::Result<ReadChild> {
 
 struct ReadChild(Option<Child>, bool);
 
+impl ReadChild {
+    fn terminate(&mut self) -> io::Result<ExitStatus> {
+        let child = self.0.as_mut().unwrap();
+        // SAFETY: this unreaped child owns its process group.
+        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        let result = child.wait();
+        if result.is_ok() {
+            self.0 = None;
+        }
+        result
+    }
+
+    fn try_finish(&mut self) -> io::Result<Option<ExitStatus>> {
+        let child = self.0.as_mut().unwrap();
+        // WNOWAIT holds the PID and group identity until descendants are signalled.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        loop {
+            // SAFETY: waitid writes to a valid siginfo_t for the owned child.
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if result == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        // SAFETY: WEXITED with P_PID reports a SIGCHLD record, or a zero PID.
+        if unsafe { info.si_pid() } == 0 {
+            return Ok(None);
+        }
+        self.terminate().map(Some)
+    }
+}
+
 impl Drop for ReadChild {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            // SAFETY: this unreaped child owns its process group.
-            unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-            let _ = child.wait();
+        if self.0.is_some() {
+            let _ = self.terminate();
         }
     }
 }
@@ -226,12 +266,10 @@ fn read_child(
 
     loop {
         let pipes_closed = stdout.is_none() && stderr.is_none();
-        if pipes_closed && let Some(mut status) = process.try_wait()? {
-            child.0 = None;
+        if pipes_closed && let Some(mut status) = child.try_finish()? {
             if let Some(upstream) = &mut producer
-                && let Some(result) = upstream.0.as_mut().unwrap().try_wait()?
+                && let Some(result) = upstream.try_finish()?
             {
-                upstream.0 = None;
                 if status.success() && !result.success() {
                     status = result;
                 }

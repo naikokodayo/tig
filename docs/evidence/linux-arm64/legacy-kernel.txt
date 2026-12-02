@@ -1,0 +1,12 @@
+{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"names":["close_range"],"action":"SCMP_ACT_ERRNO","errnoRet":38}]}
+
+Tig stderr
+tig: Linux read-only Git and previews require /usr/bin/bwrap and Linux 5.11+ with namespaces and seccomp: Function not implemented (os error 38)
+
+Git program invocations
+config --null --list
+rev-parse --is-bare-repository --is-inside-work-tree --absolute-git-dir
+rev-parse --show-toplevel
+
+Tig exit
+1

@@ -1,0 +1,24 @@
+platform	scenario	exit	evidence
+linux-gnu-arm64	small	0	PTY driver
+linux-gnu-arm64	history	0	PTY driver
+linux-gnu-arm64	diff	0	PTY driver
+linux-gnu-arm64	pipe	0	PTY driver
+linux-gnu-arm64	raw	0	PTY driver
+linux-gnu-arm64	rev	0	PTY driver
+linux-gnu-arm64	c02-session	0	PTY driver
+linux-gnu-arm64	c02-cancel	0	PTY driver
+linux-gnu-arm64	c02-signal	0	PTY driver
+linux-gnu-arm64	suspend	0	suspend and foreground handoff with procps installed
+linux-gnu-arm64	no-tty	0	PTY driver
+linux-gnu-arm64	r05	0	PTY assertions and byte-identical repository snapshots
+linux-gnu-arm64	r05-filter	0	PTY assertions and byte-identical repository snapshots
+linux-gnu-arm64	r05-bytes	0	PTY assertions and byte-identical repository snapshots
+linux-gnu-arm64	w01	0	PTY driver
+linux-gnu-arm64	w02	0	PTY driver
+linux-gnu-arm64	tig-pick	0	17 frozen C pairs and four candidate-only cases
+linux-gnu-arm64	status-as-nobody	0	PTY driver
+linux-gnu-arm64	legacy-close-range	1	ENOSYS with sandbox diagnostic; Git trace had config and rev-parse only
+linux-musl-arm64	version	0	static binary
+linux-musl-arm64	small	0	PTY driver
+linux-musl-arm64	r05	0	PTY driver
+macos-arm64	c02-session	0	PTY driver

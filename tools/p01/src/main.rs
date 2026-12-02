@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#[cfg(not(target_os = "macos"))]
-compile_error!("The P01 runner requires macOS");
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+compile_error!("The P01 PTY runner requires macOS or Linux");
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -90,8 +90,8 @@ fn tty_restored(before: &libc::termios, after: &libc::termios) -> bool {
         && before.c_cflag == after.c_cflag
         && before.c_lflag == after.c_lflag
         && before.c_cc == after.c_cc
-        && before.c_ispeed == after.c_ispeed
-        && before.c_ospeed == after.c_ospeed
+        && unsafe { libc::cfgetispeed(before) == libc::cfgetispeed(after) }
+        && unsafe { libc::cfgetospeed(before) == libc::cfgetospeed(after) }
 }
 
 struct Session {

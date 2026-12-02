@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#[cfg(not(target_os = "macos"))]
-compile_error!("tig requires macOS");
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )
+)))]
+compile_error!("tig requires macOS or 64-bit Arm/x86 Linux");
 
 mod cli;
 mod config;
