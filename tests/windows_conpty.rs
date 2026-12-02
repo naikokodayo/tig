@@ -641,8 +641,8 @@ fn repository_pick_status_diff_and_no_write_controls() -> io::Result<()> {
         root,
         &git,
         "show",
-        "redirected patch only",
-        Some(b"+redirected patch only\n"),
+        "TIG-STDIN-PATCH",
+        Some(b"+TIG-STDIN-PATCH (redirected input)\n"),
     )?;
     assert!(!read(&["diff", "--output=unexpected", "--"])?
         .status
