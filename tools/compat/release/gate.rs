@@ -87,8 +87,10 @@ fn build(root: &Path, source: &str) -> io::Result<()> {
                 source,
                 "Cargo.toml",
                 "Cargo.lock",
+                "doc/NSH-LICENSE-APACHE",
                 "src",
                 "tigrc",
+                "vendor/nsh-platform-tui",
                 "tools/p01",
                 "tools/p03/history.rs",
             ])
