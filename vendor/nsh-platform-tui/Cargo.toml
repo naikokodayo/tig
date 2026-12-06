@@ -18,7 +18,6 @@ build = false
 autolib = false
 autobins = false
 autoexamples = false
-autotests = false
 autobenches = false
 description = "Native Shell surfaces embedded in a terminal grid."
 homepage = "https://nsh.dev"
@@ -60,10 +59,6 @@ websocket = ["nsh-engine/websocket"]
 [lib]
 name = "nsh_platform_tui"
 path = "src/lib.rs"
-
-[[test]]
-name = "tui"
-path = "tests/tui/main.rs"
 
 [dependencies.base64]
 version = "0.22"
