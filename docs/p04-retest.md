@@ -29,7 +29,7 @@
 
 - **窗口仍在加载**。新 NSH 在大历史分栏原 30 个暖测量窗口均有 PTY 输出，p95 为 567 字节和单核 CPU 61.73%。其余 330 个暖测量窗口的 PTY 输出和 CPU 均为 0。原驱动在分栏切焦并到达 diff 尾部后等待 150 ms，再采样约 250 ms。流式首屏允许此时尚在读取历史，画面中的行数仍在增长。独立诊断沿用同一产物、夹具和动作，额外等到画面显示 100,000 行再打开原窗口。3/3 测量均为 0 PTY 字节、0 CPU 原始计数，并有完整 Trace2。诊断数据单独归档。
 - **第 20 轮 Trace2 缺失**。键 `20/large-split/nsh` 有两个 Git start，仅 `git show` 有 exit。发送退出键前的画面显示历史已载入 95,616 行，分栏已到 diff 尾部，Tig 正常退出并回收进程。源码在退出时取消未回收的历史 Git 进程组，证据符合采样后提前结束加载。该样本保留为功能通过及 Git 耗时缺失，因此 `large-split/git_total_us` 只有 29 个暖样本，原门记为 `incomplete`。
-- **独立三方补测 `tig-p04-trace2-supplement.BoV7Gs`**。用相同二进制、夹具、驱动和资源探针串行执行一次大历史分栏，顺序与正式第 20 轮一致，为 NSH、C、旧 Rust。三方 Trace2 的 start/exit 分别为 2/1、6/6、22/22。NSH 与 C 的功能断言通过，旧 Rust 复现分栏焦点缺口。NSH 退出前历史载入 83,313 行，diff 已到末行，程序以 0 退出且 termios 恢复。立即检查确认历史 Git 的 PID 和进程组都已消失。Trace2 缺失再次出现在合法取消路径，加载完成后的三次诊断均记录 Git 自然退出。补测独立保存，正式 Git 耗时覆盖率仍为 29/30，采用门维持 `incomplete`。 [补测原始证据](evidence/p04-arm64/trace2-supplement.tar.gz)
+- **独立三方补测 `tig-p04-trace2-supplement.BoV7Gs`**。用相同二进制、夹具、驱动和资源探针串行执行一次大历史分栏，顺序与正式第 20 轮一致，为 NSH、C、旧 Rust。三方 Trace2 的 start/exit 分别为 2/1、6/6、22/22。NSH 与 C 的功能断言通过，旧 Rust 复现分栏焦点缺口。NSH 退出前历史载入 83,313 行，diff 已到末行，程序以 0 退出且 termios 恢复。立即检查确认历史 Git 的 PID 和进程组都已消失。Trace2 缺失再次出现在合法取消路径，加载完成后的三次诊断均记录 Git 自然退出。补测独立保存，正式 Git 耗时覆盖率仍为 29/30，采用门维持 `incomplete`。 [补测原始证据](evidence/p04-arm64/trace2-supplement.tar.xz)
 
 ## 加载完成后的正式口径补测
 
@@ -39,13 +39,13 @@
 
 - C 和 NSH 各 31/31 通过动作、恢复与回收。Trace2 在 C 的每条样本均为 6/6，在 NSH 均为 2/2。两者各 30 个暖空闲窗口的 PTY 字节和 CPU 计数全部为零。
 - NSH 暖首屏 p95 为 37.25 ms，冻结和本组配对预算分别为 612.94、635.73 ms。打开分栏和切焦至 diff 末行的 p95 分别为 27.35、2.65 ms，生命周期峰值 RSS 为 58.78 MiB，三项均通过两套原预算。
-- 正式采集的 Git 耗时覆盖率保持 29/30，退出取消的记录继续保留。独立配对补测的 Git 耗时覆盖率为 30/30，验证了完整加载后的空闲与恢复，支持采用 NSH。 [配对补测原始证据](evidence/p04-arm64/idle-paired.tar.gz)
+- 正式采集的 Git 耗时覆盖率保持 29/30，退出取消的记录继续保留。独立配对补测的 Git 耗时覆盖率为 30/30，验证了完整加载后的空闲与恢复，支持采用 NSH。 [配对补测原始证据](evidence/p04-arm64/idle-paired.tar.xz)
 
 ## 复跑与证据
 
 按 P02 重建脚本得到新产物，再按 P03 原命令以固定 C、旧 Rust 和该新产物串行执行。正式轮复用了原 `summary.rs`、`gate.awk` 及同机 Mach timebase 125/3。证据包内有采集命令、原始 PTY 和 Trace2、源码树及产物 SHA-256、双预算复算脚本和独立诊断的驱动补丁。
 
-[功能结果](evidence/p04-arm64/functional.tsv) · [完整分位数](evidence/p04-arm64/summary.tsv) · [冻结与配对预算](evidence/p04-arm64/gate-budgets.tsv) · [唯一键](evidence/p04-arm64/sample-keys.tsv) · [原始证据](evidence/p04-arm64/run.tar.gz) · [SHA-256](evidence/p04-arm64/SHA256SUMS)
+[功能结果](evidence/p04-arm64/functional.tsv) · [完整分位数](evidence/p04-arm64/summary.tsv) · [冻结与配对预算](evidence/p04-arm64/gate-budgets.tsv) · [唯一键](evidence/p04-arm64/sample-keys.tsv) · [原始证据](evidence/p04-arm64/run.tar.xz) · [SHA-256](evidence/p04-arm64/SHA256SUMS)
 
 ## 普通主历史首屏诊断
 

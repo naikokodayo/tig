@@ -42,7 +42,7 @@ Enter 从历史打开当前提交的 diff。Tab 在分栏间切换焦点，`*` �
 
 - P02 通过 15/15 个真实 PTY 场景。P01 的八个场景覆盖历史、合并、长 diff、resize 和三种 stdin。新增七项覆盖焦点、联动及关闭重开分栏，stdout 重定向时的 pager 滚动，SIGTERM，暂停后由前台 shell 读取输入并继续，启动失败、运行中的 Git 错误，以及无控制终端。所有场景均记录 termios 恢复、可见光标、退出 alternate screen 和进程组回收。 [验收结果](evidence/p02-arm64/checks.tsv)
 - 用同一驱动和 P01 原夹具各复跑一轮，固定 C 通过 8/8，原型通过 8/8，旧 Rust 通过 5/8。旧 Rust 的普通、raw 和 rev 管道再次报输入初始化错误，退出码为 1 且未恢复 termios。P02 功能检查每阶段允许 5 秒，复跑保留 P01 的 2 秒。原型冷启动有可见波动，最终功能检查的首次小仓库首屏为 779 ms，复跑为 30 ms。这些单次观测留给 P03 检验。 [复跑结果](evidence/p02-arm64/compare.tsv)
-- P01 夹具的 HEAD、父关系和归档哈希逐项一致。原型 SHA-256 为 `4a4f8ca5e32563fe6a64e568bb11f80809fb46614f4c579e54b6e8d1d45cfa33`。证据包包含锁图、构建和 PTY 记录，以及单轮对照复跑脚本。 [证据包](evidence/p02-arm64/run.tar.gz) · [SHA-256](evidence/p02-arm64/SHA256SUMS)
+- P01 夹具的 HEAD、父关系和归档哈希逐项一致。原型 SHA-256 为 `4a4f8ca5e32563fe6a64e568bb11f80809fb46614f4c579e54b6e8d1d45cfa33`。证据包包含锁图、构建和 PTY 记录，以及单轮对照复跑脚本。 [证据包](evidence/p02-arm64/run.tar.xz) · [SHA-256](evidence/p02-arm64/SHA256SUMS)
 
 ## 局限
 

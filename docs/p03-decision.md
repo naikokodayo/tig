@@ -19,7 +19,7 @@
 
 采用门按计划原值计算。首屏取 `max(C × 1.25, C + 50 ms)`，动作取 `min(50 ms, C + 16 ms)`，峰值 RSS 取 `max(C × 2, C + 32 MiB)`。两项首屏超限和旧 Rust 的五组缺口都已记录。下一次评估应在相同预算和相同输入下验证 NSH 能否在历史仍在加载时绘制可用首屏。跳转末行覆盖一次跨历史动作，持续逐页滚动、物理终端模拟器差异和真正的冷系统缓存仍未测量。
 
-[完整分位数](evidence/p03-arm64/summary.tsv) · [逐项采用门](evidence/p03-arm64/gate.tsv) · [原始样本与复跑证据](evidence/p03-arm64/run.tar.gz) · [SHA-256](evidence/p03-arm64/SHA256SUMS)
+[完整分位数](evidence/p03-arm64/summary.tsv) · [逐项采用门](evidence/p03-arm64/gate.tsv) · [原始样本与复跑证据](evidence/p03-arm64/run.tar.xz) · [SHA-256](evidence/p03-arm64/SHA256SUMS)
 
 ## 复跑
 
@@ -60,7 +60,7 @@ rustc -D warnings -O tools/p03/summary.rs -o "$run/summary"
 evidence=docs/evidence/p03-arm64
 scratch=$(mktemp -d)
 (cd "$evidence" && shasum -a 256 -c SHA256SUMS)
-tar xzf "$evidence/run.tar.gz" -C "$scratch"
+tar -xf "$evidence/run.tar.xz" -C "$scratch"
 mv "$scratch/resources.tsv" "$scratch/resources-frozen.tsv"
 rustc -D warnings -O tools/p03/summary.rs -o "$scratch/summary"
 "$scratch/summary" "$scratch" > "$scratch/summary.tsv"

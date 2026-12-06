@@ -50,7 +50,7 @@ cargo run --release --locked --manifest-path tools/p01/Cargo.toml --bin p01-run 
 - 旧 Rust 的普通管道、raw 和 rev 各失败 31/31 次。程序出现首屏后报 `Failed to initialize input reader`，退出码为 1，且 termios 与启动前不同。macOS 自带的 `script` 启动独立控制终端后也复现了三个退出和 termios 差异，命令与输出见证据包内的 `independent-pipe.sh` 和 `independent-*.log`。C 对应三组均正常退出并恢复 termios。
 - 旧 Rust 的 resize 在正式采样中通过 31/31 次。正式采样前的试跑曾有一次未出现 resize 锚点，尚未定位原因。
 - 小仓库的首屏 p95 为 C 81.4 ms、旧 Rust 211.2 ms。Enter 打开 diff 分栏的 p95 为 C 18.3 ms、旧 Rust 197.9 ms。这是单机基线，系统缓存和并行负载没有单独控制。 [暖样本统计](evidence/p01-arm64/summary.csv)
-- 样本清单的 4,712 个 SHA-256、构建产物哈希和全部 p50/p95 已校验。证据包内的 `environment.txt` 记录采集提交，`summary-checkout.txt` 记录排除失败样本后重新统计所用的提交。 [证据包](evidence/p01-arm64/run.tar.gz) · [证据文件校验](evidence/p01-arm64/SHA256SUMS)
+- 样本清单的 4,712 个 SHA-256、构建产物哈希和全部 p50/p95 已校验。证据包内的 `environment.txt` 记录采集提交，`summary-checkout.txt` 记录排除失败样本后重新统计所用的提交。 [证据包](evidence/p01-arm64/run.tar.xz) · [证据文件校验](evidence/p01-arm64/SHA256SUMS)
 
 在同一次运行的 C 副本中执行上游原始测试，通过 156 项测试的 591 条断言。缺少 `diff-highlight` 和需要 AddressSanitizer 的测试各跳过一项。证据包内保留 `c-test.log` 和 `c-test.exit`。
 
